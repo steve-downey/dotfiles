@@ -4,3 +4,5 @@ export PATH="$PYENV_ROOT/bin:$PATH"
 eval "$(pyenv init --path)"
 
 setopt no_nomatch
+
+export PATH="$HOME/.elan/bin:$PATH"
