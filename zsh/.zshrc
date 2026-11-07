@@ -169,15 +169,29 @@ export PIP_REQUIRE_VIRTUALENV=true
 # Bloomberg/Spaces-specific functions — only loaded when present
 [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/bloomberg.zsh" ]] && source "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/bloomberg.zsh"
 
+# Deactivate whatever venv is active, without falling through to the
+# pyenv-virtualenv 'deactivate' shim on PATH (which must be sourced).
+_venv_deactivate() {
+    if (( $+functions[deactivate] )); then
+        deactivate
+    elif [[ -n "$PYENV_VIRTUAL_ENV" ]]; then
+        pyenv deactivate 2>/dev/null
+    else
+        # VIRTUAL_ENV inherited from a parent shell: no function, clean up by hand
+        path=(${path:#$VIRTUAL_ENV/bin})
+        unset VIRTUAL_ENV VIRTUAL_ENV_PROMPT
+    fi
+}
+
 # Function to auto-activate/deactivate python virtual environments
 _auto_venv_switch() {
     if [[ -d .venv ]]; then
         if [[ "$VIRTUAL_ENV" != "$PWD/.venv" ]]; then
-            [[ -n "$VIRTUAL_ENV" ]] && deactivate 2>/dev/null
+            [[ -n "$VIRTUAL_ENV" ]] && _venv_deactivate
             source .venv/bin/activate
         fi
     elif [[ -n "$VIRTUAL_ENV" ]]; then
-        deactivate
+        _venv_deactivate
     fi
 }
 autoload -U add-zsh-hook
