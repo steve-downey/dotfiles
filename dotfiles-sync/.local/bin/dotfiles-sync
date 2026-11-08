@@ -161,7 +161,8 @@ $(sed 's/^/      /' <<<"$untracked")"
     done < <("${g[@]}" diff --name-only "$mb" HEAD -- . ':!history' ':!observed')
     if (( ${#pending[@]} )); then
         warn "$name: $base has not absorbed ${#pending[@]} file(s) from $("${g[@]}" symbolic-ref -q --short HEAD || echo HEAD):
-$(printf '      %s\n' "${pending[@]:0:8}")      (merge into main, or move host-only settings to a host file)"
+$(printf '      %s\n' "${pending[@]:0:8}")
+      (merge into main, or move host-only settings to a host file)"
     fi
     local behind; behind=$("${g[@]}" rev-list --count "HEAD..$base")
     (( behind )) && warn "$name: $behind commit(s) on $base not merged here (git merge $base)"
