@@ -1,23 +1,12 @@
 # Site layer for personal machines. Shared settings: ~/.config/git/config.
 [user]
 	email = sdowney@gmail.com
-[push]
-	default = simple
-	recurseSubmodules = on-demand
-[url "git@github.com:/ghc/packages-"]
-	insteadOf = git@github.com:/ghc/packages/
 [credential]
 	helper = cache
-[alias]
-	pullall = "!f(){ git pull --ff-only \"$@\" && git submodule update --init --recursive; }; f"
 [url "ssh://git@github.com/steve-downey/"]
 	insteadOf = https://github.com/steve-downey/
 [url "git@github.com:"]
 	insteadOf = https://github.com/
-[merge]
-	ff = false
-[pull]
-	ff = true
 
 [credential "https://github.com"]
 	helper =
