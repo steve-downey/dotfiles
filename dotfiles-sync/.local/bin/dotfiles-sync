@@ -153,7 +153,14 @@ $(sed 's/^/      /' <<<"$untracked")"
     # Config files changed on this host since it forked from main, whose content
     # main still does not have. Content, not commit ids: a squash or cherry-pick
     # into main counts as absorbed.
-    local mb; mb=$("${g[@]}" merge-base "$base" HEAD) || return
+    local mb
+    if ! mb=$("${g[@]}" merge-base "$base" HEAD); then
+        # A rewritten remote (e.g. a history scrub) leaves no common ancestor.
+        # Pushing would bring back whatever the rewrite removed.
+        warn "$name: NO common history with $base (was the remote rewritten?). Rebase onto $base before pushing:
+      git -C $repo rebase --onto $base <last-shared-commit-in-old-history>"
+        return
+    fi
     local f pending=()
     while IFS= read -r f; do
         [[ -n $f ]] || continue
