@@ -18,7 +18,8 @@
 #                                 <path>/observed/<host>/ so changes show up
 # Without a manifest, the repo containing this script is the only repo.
 #
-# Per repo, git config:  dotfiles.remote (default origin).
+# Per repo, git config:  dotfiles.remote (default origin);
+#                        dotfiles.push=false holds pushes.
 # Environment:           DOTFILES_HOST overrides `hostname -s`.
 
 set -uo pipefail
@@ -165,6 +166,8 @@ $(printf '      %s\n' "${pending[@]:0:8}")      (merge into main, or move host-o
     local behind; behind=$("${g[@]}" rev-list --count "HEAD..$base")
     (( behind )) && warn "$name: $behind commit(s) on $base not merged here (git merge $base)"
 
+    [[ $("${g[@]}" config --bool dotfiles.push) == false ]] \
+        && warn "$name: pushing disabled (git -C $repo config --unset dotfiles.push)"
     local last; last=$(cat "$state/$name.push" 2>/dev/null)
     [[ $last == failed* ]] && warn "$name: last push to $remote $last (see $state/sync.log)"
 }
@@ -173,6 +176,7 @@ push_bg() {
     local repo=$1 name; name=$(basename "$repo")
     local remote; remote=$(git -C "$repo" config dotfiles.remote || echo origin)
     git -C "$repo" remote get-url "$remote" >/dev/null 2>&1 || return
+    [[ $(git -C "$repo" config --bool dotfiles.push) == false ]] && return
     (
         export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never
         export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=5"
