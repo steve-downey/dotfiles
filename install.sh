@@ -131,7 +131,7 @@ fi
 
 # 3. stow
 for i in "${!R[@]}"; do
-    args=(--no-folding --target "$HOME" --dir "${R[i]}" --restow)
+    args=(--no-folding --target "$HOME" --dir "${R[i]}" --stow)  # not --restow: its unstow scan of all of $HOME trips on absolute links (stow 2.3.1)
     [[ $mode == dry ]] && args+=(--simulate)
     # shellcheck disable=SC2086
     stow "${args[@]}" ${P[i]} || exit 1
