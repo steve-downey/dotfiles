@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+# dotfiles-sync: snapshot dotfiles repos onto per-host branches.
+#
+#   dotfiles-sync --login    commit, warn once per boot, push in background
+#   dotfiles-sync --status   report every check now, no commit, no push
+#   dotfiles-sync            commit and push, report
+#
+# Model: each machine keeps its dotfiles checkouts on branch host/<host>.
+# Edits made on the machine are committed there (tracked files only; new
+# untracked files are reported, never added). main is where host branches
+# converge; a warning says when main has not absorbed a host branch's config.
+#
+# Configuration, ~/.config/dotfiles/manifest (also read by install.sh):
+#   repo    <path> <package>...   a stowed repo to snapshot
+#   history <path>                snapshot shell/REPL history into
+#                                 <path>/history/<host>/ (private repo only)
+#   observe <path> <dir>...       copy <dir>s (e.g. tool-managed config) into
+#                                 <path>/observed/<host>/ so changes show up
+# Without a manifest, the repo containing this script is the only repo.
+#
+# Per repo, git config:  dotfiles.remote (default origin).
+# Environment:           DOTFILES_HOST overrides `hostname -s`.
+
+set -uo pipefail
+
+mode=sync
+case "${1:-}" in
+    --login)  mode=login ;;
+    --status) mode=status ;;
+    "")       ;;
+    *) echo "usage: dotfiles-sync [--login|--status]" >&2; exit 2 ;;
+esac
+
+host=${DOTFILES_HOST:-$(hostname -s)}
+branch="host/$host"
+state="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
+manifest="${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/manifest"
+mkdir -p "$state"
+
+# History files snapshotted by a `history` repo: <source> <name>.
+history_files=(
+    "${XDG_STATE_HOME:-$HOME/.local/state}/zsh/history"  zsh_history
+    "${XDG_STATE_HOME:-$HOME/.local/state}/bash/history" bash_history
+    "$HOME/.python_history"                              python_history
+    "$HOME/.clang-repl-history"                          clang-repl-history
+    # Pre-XDG locations, still written by shells started before the move.
+    "$HOME/.zsh_history"                                 legacy-zsh_history
+    "$HOME/.bash_history"                                legacy-bash_history
+)
+
+warnings=()
+warn() { warnings+=("$*"); }
+
+# shellcheck disable=SC2088  # matching a literal ~ on purpose
+expand() { local p=$1; case $p in "~"|"~/"*) p="$HOME${p#\~}" ;; esac; printf '%s' "$p"; }
+
+repos=(); history_repo=""; declare -A observe=()
+if [[ -r $manifest ]]; then
+    while read -r kind path rest; do
+        [[ -z $kind || $kind == \#* ]] && continue
+        path=$(expand "$path")
+        case $kind in
+            repo)    repos+=("$path") ;;
+            history) history_repo=$path ;;
+            observe) observe[$path]+=" $rest" ;;
+        esac
+    done < "$manifest"
+else
+    self=$(readlink -f "${BASH_SOURCE[0]}")
+    repos+=("$(git -C "$(dirname "$self")" rev-parse --show-toplevel 2>/dev/null)")
+fi
+
+# Copy src to dst only when the content differs. Returns 0 if copied.
+refresh() { cmp -s "$1" "$2" && return 1; mkdir -p "$(dirname "$2")"; cp -p "$1" "$2"; }
+
+commit_paths() {   # repo message pathspec...
+    local repo=$1 msg=$2; shift 2
+    git -C "$repo" diff --cached --quiet -- "$@" && return 1
+    git -C "$repo" -c commit.gpgsign=false commit -q --no-verify -m "$msg" -- "$@"
+}
+
+snapshot() {
+    local repo=$1 g=(git -C "$1") name; name=$(basename "$repo")
+    local gitdir; gitdir=$("${g[@]}" rev-parse --git-dir 2>/dev/null) || { warn "$repo: not a git repository"; return 1; }
+    [[ $gitdir = /* ]] || gitdir="$repo/$gitdir"
+
+    local head; head=$("${g[@]}" symbolic-ref -q --short HEAD)
+    if [[ $head != "$branch" ]]; then
+        warn "$name: on '${head:-detached HEAD}', not $branch; not snapshotting"
+        return 1
+    fi
+    if [[ -e $gitdir/MERGE_HEAD || -d $gitdir/rebase-merge || -d $gitdir/rebase-apply || -e $gitdir/CHERRY_PICK_HEAD ]]; then
+        warn "$name: merge/rebase in progress; not snapshotting"
+        return 1
+    fi
+    [[ $mode == status ]] && return 0
+
+    # 1. history (separate commit; excluded from the absorption check)
+    if [[ $repo == "$history_repo" ]]; then
+        local i src dst
+        for ((i = 0; i < ${#history_files[@]}; i += 2)); do
+            src=${history_files[i]}; dst="$repo/history/$host/${history_files[i+1]}"
+            [[ -f $src && ! -L $src ]] && refresh "$src" "$dst"
+        done
+        if [[ -d $repo/history/$host ]]; then
+            "${g[@]}" add -A -- "history/$host"
+            commit_paths "$repo" "history: $host $(date +%F)" "history/$host"
+        fi
+    fi
+
+    # 2. observed tool-managed files (separate commit; reported as an event)
+    local dir rel
+    for dir in ${observe[$repo]:-}; do
+        dir=$(expand "$dir"); rel=${dir#"$HOME"/}
+        [[ -d $dir ]] || continue
+        mkdir -p "$repo/observed/$host/$rel"
+        rsync -a --delete "$dir/" "$repo/observed/$host/$rel/" 2>/dev/null \
+            || cp -rp "$dir/." "$repo/observed/$host/$rel/"
+    done
+    if [[ -d $repo/observed/$host ]]; then
+        "${g[@]}" add -A -- "observed/$host"
+        local changed; changed=$("${g[@]}" diff --cached --name-only -- "observed/$host")
+        if commit_paths "$repo" "observed: $host $(date +%F)" "observed/$host"; then
+            # Always shown, not once per boot: something else changed these.
+            echo "dotfiles-sync: tool-managed files changed on $host (now in $name):" >&2
+            sed 's/^/    /' <<<"$changed" >&2
+        fi
+    fi
+
+    # 3. config: tracked files only
+    "${g[@]}" add -u
+    local files; files=$("${g[@]}" diff --cached --name-only)
+    if [[ -n $files ]]; then
+        "${g[@]}" -c commit.gpgsign=false commit -q --no-verify \
+            -m "snapshot: $host $(date +%F)" -m "$files"
+    fi
+}
+
+check() {
+    local repo=$1 g=(git -C "$1") name; name=$(basename "$repo")
+    "${g[@]}" rev-parse --git-dir >/dev/null 2>&1 || return
+
+    local untracked; untracked=$("${g[@]}" ls-files --others --exclude-standard | head -5)
+    [[ -n $untracked ]] && warn "$name: untracked files (not snapshotted; add or ignore):
+$(sed 's/^/      /' <<<"$untracked")"
+
+    local remote; remote=$("${g[@]}" config dotfiles.remote || echo origin)
+    local base=main
+    "${g[@]}" rev-parse -q --verify "refs/remotes/$remote/main" >/dev/null && base="$remote/main"
+    "${g[@]}" rev-parse -q --verify "$base" >/dev/null || return
+
+    # Config files changed on this host since it forked from main, whose content
+    # main still does not have. Content, not commit ids: a squash or cherry-pick
+    # into main counts as absorbed.
+    local mb; mb=$("${g[@]}" merge-base "$base" HEAD) || return
+    local f pending=()
+    while IFS= read -r f; do
+        [[ -n $f ]] || continue
+        "${g[@]}" diff --quiet "$base" HEAD -- "$f" || pending+=("$f")
+    done < <("${g[@]}" diff --name-only "$mb" HEAD -- . ':!history' ':!observed')
+    if (( ${#pending[@]} )); then
+        warn "$name: $base has not absorbed ${#pending[@]} file(s) from $("${g[@]}" symbolic-ref -q --short HEAD || echo HEAD):
+$(printf '      %s\n' "${pending[@]:0:8}")      (merge into main, or move host-only settings to a host file)"
+    fi
+    local behind; behind=$("${g[@]}" rev-list --count "HEAD..$base")
+    (( behind )) && warn "$name: $behind commit(s) on $base not merged here (git merge $base)"
+
+    local last; last=$(cat "$state/$name.push" 2>/dev/null)
+    [[ $last == failed* ]] && warn "$name: last push to $remote $last (see $state/sync.log)"
+}
+
+push_bg() {
+    local repo=$1 name; name=$(basename "$repo")
+    local remote; remote=$(git -C "$repo" config dotfiles.remote || echo origin)
+    git -C "$repo" remote get-url "$remote" >/dev/null 2>&1 || return
+    (
+        export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never
+        export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=5"
+        {
+            echo "== $(date -Is) $name"
+            timeout 30 git -C "$repo" fetch -q "$remote" main
+            if timeout 30 git -C "$repo" push -q "$remote" "HEAD:refs/heads/$branch"; then
+                echo "ok $(date -Is)" > "$state/$name.push"
+            else
+                echo "failed $(date -Is)" > "$state/$name.push"
+            fi
+        } >> "$state/sync.log" 2>&1
+    ) 9>&- </dev/null &>/dev/null &
+    disown 2>/dev/null || true
+}
+
+# One sync at a time: concurrent logins (tmux panes) skip instead of waiting.
+exec 9>"$state/lock"
+if ! flock -n 9; then
+    [[ $mode == status ]] || exit 0
+fi
+
+for repo in "${repos[@]}"; do
+    [[ -n $repo ]] || continue
+    if snapshot "$repo" && [[ $mode != status ]]; then
+        push_bg "$repo"
+    fi
+done
+for repo in "${repos[@]}"; do [[ -n $repo ]] && check "$repo"; done
+
+# Warnings: always for --status and plain runs; once per boot for --login.
+if [[ $mode == login ]]; then
+    boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || echo noboot)
+    stamp="$state/warned-$boot"
+    [[ -e $stamp ]] && exit 0
+    rm -f "$state"/warned-* 2>/dev/null
+    : > "$stamp"
+fi
+if (( ${#warnings[@]} )); then
+    echo "dotfiles-sync ($host):" >&2
+    printf '  - %s\n' "${warnings[@]}" >&2
+elif [[ $mode == status ]]; then
+    echo "dotfiles-sync ($host): all repos on $branch and absorbed into main"
+fi
+exit 0

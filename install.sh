@@ -1,64 +1,140 @@
 #!/usr/bin/env bash
-# Stow all dotfile packages in this repo into $HOME.
-# Run from anywhere; the script locates itself.
+# Stow dotfile packages into $HOME, after checking that $HOME is in a known state.
 #
-# Packages skipped until their internal paths are corrected:
-#   fontconfig  - needs .config/fontconfig/ wrapper (currently bare fonts.conf)
-#   ghostty     - needs .config/ghostty/ wrapper (currently bare config/themes/)
-#   uv          - contains a tool receipt, not a config file
+#   install.sh [--check|--fix|--dry-run] [manifest]
+#
+#   --check    (default) classify every target; change nothing
+#   --fix      repair what is safe to repair, then stow:
+#                same     real file / foreign link with identical content:
+#                         moved to ~/.local/state/dotfiles/replaced/<time>/
+#                FOLDED   parent dir is a symlink (old stow folding): replaced
+#                         by a real dir of per-file links to the same targets
+#                STALE    dangling link into a dotfiles repo: removed
+#              DIFFERS (real file, different content) is never touched; it
+#              blocks stowing until reconciled by hand.
+#   --dry-run  like --fix, printing actions instead of doing them
+#
+# manifest (default ~/.config/dotfiles/manifest), one line per repo:
+#   repo <path> <package>...
+# Without one, stows the defaults for a personal machine from this repo.
+# All stowing uses --no-folding: directories in $HOME stay real, so files that
+# tools create there never land in a repo by accident.
 
-set -euo pipefail
+set -uo pipefail
 
-DOTFILES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+mode=check
+case "${1:-}" in
+    --check) shift ;;
+    --fix) mode=fix; shift ;;
+    --dry-run|-n) mode=dry; shift ;;
+esac
 
-DRY_RUN=false
-if [[ "${1:-}" == "-n" || "${1:-}" == "--dry-run" ]]; then
-    DRY_RUN=true
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+manifest="${1:-${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/manifest}"
+default_packages=(zsh bash git ssh tmux stow dotfiles-sync personal)
+backup="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/replaced/$(date +%Y%m%dT%H%M%S)"
+
+command -v stow >/dev/null || { echo "error: stow not found (apt install stow)" >&2; exit 1; }
+
+# shellcheck disable=SC2088  # matching a literal ~ on purpose
+expand() { local p=$1; [[ $p == "~"* ]] && p="$HOME${p:1}"; printf '%s' "$p"; }
+
+declare -a R=() P=()    # parallel arrays: repo, "pkg pkg ..."
+if [[ -r $manifest ]]; then
+    while read -r kind path pkgs; do
+        [[ $kind == repo ]] || continue
+        R+=("$(expand "$path")"); P+=("$pkgs")
+    done < "$manifest"
+else
+    echo "no manifest at $manifest; using defaults from $here"
+    R+=("$here"); P+=("${default_packages[*]}")
 fi
 
-if ! command -v stow >/dev/null 2>&1; then
-    echo "error: stow not found — install it first (apt install stow)" >&2
+act() { if [[ $mode == dry ]]; then echo "    would: $*"; else "$@"; fi; }
+stash() {   # move a $HOME path into the backup dir, keeping its relative path
+    local rel=${1#"$HOME"/}
+    act mkdir -p "$backup/$(dirname "$rel")"
+    act mv "$1" "$backup/$rel"
+}
+
+# 1. stale links: dangling symlinks shallow in $HOME that point into a repo
+for repo in "${R[@]}"; do
+    while IFS= read -r -d '' l; do
+        t=$(readlink -m "$l")
+        [[ $t == "$repo"/* && ! -e $l ]] || continue
+        echo "STALE    ${l#"$HOME"/} -> $(readlink "$l")"
+        [[ $mode == check ]] || act rm "$l"
+    done < <(find "$HOME" -maxdepth 4 \
+               \( -path "$HOME/src" -o -path "$HOME/.cache" -o -path "$HOME/.local/share" \
+                  -o -path "$HOME/.ssh" \) -prune -o -type l -print0 2>/dev/null
+             # ~/.ssh is not scanned; only the one file stow may own there.
+             [[ -L $HOME/.ssh/config ]] && printf '%s\0' "$HOME/.ssh/config")
+done
+
+# 2. classify every package file's target
+blocked=0
+declare -A unfolded=()
+for i in "${!R[@]}"; do
+    repo=${R[i]}
+    for pkg in ${P[i]}; do
+        [[ -d $repo/$pkg ]] || { echo "MISSING-PACKAGE $repo/$pkg"; blocked=1; continue; }
+        while IFS= read -r -d '' src; do
+            rel=${src#"$repo/$pkg"/}
+            [[ $rel == README.md ]] && continue
+            dst="$HOME/$rel"
+
+            # a folded parent: some ancestor of dst is a symlink to a directory
+            d=$(dirname "$dst")
+            while [[ $d != "$HOME" ]]; do
+                if [[ -L $d && -z ${unfolded[$d]:-} ]]; then
+                    echo "FOLDED   ${d#"$HOME"/} -> $(readlink "$d")"
+                    unfolded[$d]=1
+                    if [[ $mode != check ]]; then
+                        real=$(readlink -f "$d")
+                        act rm "$d"; act mkdir -p "$d"
+                        if [[ -d $real ]]; then
+                            # recreate per-file links so nothing changes yet
+                            while IFS= read -r -d '' f; do
+                                fr=${f#"$real"/}
+                                act mkdir -p "$d/$(dirname "$fr")"
+                                act ln -s "$f" "$d/$fr"
+                            done < <(find "$real" -type f -print0)
+                        fi
+                    fi
+                fi
+                d=$(dirname "$d")
+            done
+
+            if [[ -L $dst && $(readlink -f "$dst") == "$(readlink -f "$src")" ]]; then
+                continue    # ok
+            elif [[ ! -e $dst && ! -L $dst ]]; then
+                echo "new      $rel"
+            elif cmp -s "$src" "$dst"; then
+                echo "same     $rel ($( [[ -L $dst ]] && echo "link -> $(readlink "$dst")" || echo file))"
+                [[ $mode == check ]] || stash "$dst"
+            else
+                echo "DIFFERS  $rel ($( [[ -L $dst ]] && echo "link -> $(readlink "$dst")" || echo file)) vs $pkg"
+                blocked=1
+            fi
+        done < <(find "$repo/$pkg" \( -type f -o -type l \) -print0)
+    done
+done
+
+if [[ $mode == check ]]; then
+    if (( blocked )); then echo "check: DIFFERS/MISSING-PACKAGE present; reconcile before --fix"; else echo "check: ok"; fi
+    exit $blocked
+fi
+if (( blocked )); then
+    echo "not stowing: reconcile DIFFERS/MISSING-PACKAGE first" >&2
     exit 1
 fi
 
-# Packages with structural issues that would create wrong paths in ~/
-SKIP_PACKAGES=(fontconfig ghostty uv)
-
-skip_reason() {
-    case "$1" in
-        fontconfig) echo "needs .config/fontconfig/ wrapper" ;;
-        ghostty)    echo "needs .config/ghostty/ wrapper" ;;
-        uv)         echo "contains tool receipt, not config" ;;
-        *)          echo "unknown" ;;
-    esac
-}
-
-is_skipped() {
-    local pkg="$1"
-    for skip in "${SKIP_PACKAGES[@]}"; do
-        [[ "$pkg" == "$skip" ]] && return 0
-    done
-    return 1
-}
-
-stow_args=(--verbose --target "$HOME" --restow --dir "$DOTFILES_DIR")
-$DRY_RUN && stow_args+=(--simulate)
-
-echo "Dotfiles: $DOTFILES_DIR"
-echo "Target:   $HOME"
-$DRY_RUN && echo "Mode:     dry run"
-echo ""
-
-mapfile -t packages < <(
-    find "$DOTFILES_DIR" -maxdepth 1 -mindepth 1 -type d -not -name '.*' \
-    | sort | xargs -I{} basename {}
-)
-
-for pkg in "${packages[@]}"; do
-    if is_skipped "$pkg"; then
-        echo "SKIP $pkg — $(skip_reason "$pkg")"
-        continue
-    fi
-    echo "Stowing $pkg..."
-    stow "${stow_args[@]}" "$pkg"
+# 3. stow
+for i in "${!R[@]}"; do
+    args=(--no-folding --target "$HOME" --dir "${R[i]}" --restow)
+    [[ $mode == dry ]] && args+=(--simulate)
+    # shellcheck disable=SC2086
+    stow "${args[@]}" ${P[i]} || exit 1
 done
+[[ -d ${backup} ]] && echo "replaced files kept in $backup"
+echo "done"

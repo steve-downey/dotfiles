@@ -1,0 +1,3 @@
+--ignore=share/info/dir
+--ignore=\.lesshst
+--ignore=\.viminfo

@@ -6,6 +6,18 @@ setopt no_auto_remove_slash
 # Path to your Oh My Zsh installation.
 export ZSH="$HOME/.oh-my-zsh"
 
+# XDG locations. oh-my-zsh only sets HISTFILE and ZSH_COMPDUMP when unset, so
+# these must come before it is sourced.
+export XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+HISTFILE="$XDG_STATE_HOME/zsh/history"
+ZSH_COMPDUMP="$XDG_CACHE_HOME/zsh/zcompdump-${HOST%%.*}-${ZSH_VERSION}"
+[[ -d ${HISTFILE:h} ]] || mkdir -p ${HISTFILE:h}
+[[ -d ${ZSH_COMPDUMP:h} ]] || mkdir -p ${ZSH_COMPDUMP:h}
+
+# Custom themes and plugins are versioned here, not inside the omz checkout.
+ZSH_CUSTOM="$ZDOTDIR/omz-custom"
+
 # Set name of the theme to load --- if set to "random", it will
 # load a random theme each time Oh My Zsh is loaded, in which case,
 # to know which specific one was loaded, run: echo $RANDOM_THEME
@@ -64,8 +76,6 @@ ZSH_THEME="sdowney"
 # see 'man strftime' for details.
 # HIST_STAMPS="mm/dd/yyyy"
 
-# Would you like to use another custom folder than $ZSH/custom?
-# ZSH_CUSTOM=/path/to/new-custom-folder
 
 # Which plugins would you like to load?
 # Standard plugins can be found in $ZSH/plugins/
@@ -98,8 +108,9 @@ export EDITOR='emacsclient -t'
 export VISUAL='emacsclient -c'
 export ALTERNATE_EDITOR=""
 
-# PROXIES
-[ -f ~/.proxyrc ] && source ~/.proxyrc
+# Snippets shared with bash (bash+zsh compatible), from overlays and
+# packages: proxies, CA bundles, site functions. Sorted by name.
+for _f in ${XDG_CONFIG_HOME:-$HOME/.config}/shell/conf.d/*.sh(N); do source $_f; done
 
 # XDG GTK
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -150,8 +161,9 @@ export NVM_DIR="$HOME/.config/nvm"
 
 export PIP_REQUIRE_VIRTUALENV=true
 
-# Bloomberg/Spaces-specific functions — only loaded when present
-[[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/bloomberg.zsh" ]] && source "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/bloomberg.zsh"
+# zsh-only snippets from overlays and host packages. Sorted by name.
+for _f in ${XDG_CONFIG_HOME:-$HOME/.config}/zsh/conf.d/*.zsh(N); do source $_f; done
+unset _f
 
 # Deactivate whatever venv is active, without falling through to the
 # pyenv-virtualenv 'deactivate' shim on PATH (which must be sourced).

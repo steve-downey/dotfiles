@@ -1,0 +1,38 @@
+# Shared git config: only settings every machine agrees on.
+#
+# Layering (later wins):
+#   ~/.config/git/config   this file, shared
+#   ~/.gitconfig           the site layer: identity, credentials, URL rewrites,
+#                          proxies. Stowed from `personal` (this repo) or from
+#                          a private overlay on work machines. It is also where
+#                          `git config --global` writes, so tool-written
+#                          settings never land in this public file.
+#   ~/.config/git/host.gitconfig   optional, included by the site layer.
+#
+# core.excludesFile defaults to ~/.config/git/ignore.
+[user]
+	name = Steve Downey
+[push]
+	autoSetupRemote = true
+[rerere]
+	enabled = true
+[init]
+	defaultBranch = main
+[diff]
+	submodule = log
+[status]
+	submoduleSummary = true
+[submodule]
+	recurse = true
+[github]
+	user = steve-downey
+[url "git://github.com/ghc/packages-"]
+	insteadOf = git://github.com/ghc/packages/
+[url "http://github.com/ghc/packages-"]
+	insteadOf = http://github.com/ghc/packages/
+[url "https://github.com/ghc/packages-"]
+	insteadOf = https://github.com/ghc/packages/
+[url "ssh://git@github.com/ghc/packages-"]
+	insteadOf = ssh://git@github.com/ghc/packages/
+[url "git@github.com:ghc/packages-"]
+	insteadOf = git@github.com:ghc/packages/
