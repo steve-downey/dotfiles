@@ -77,6 +77,10 @@ plugins=(git gh git-prompt isodate ssh-agent command-not-found kitty)
 fpath+=${ZSH_CUSTOM:-${ZSH:-~/.oh-my-zsh}/custom}/plugins/zsh-completions/src
 fpath+=${ZSH_CUSTOM:-${ZSH:-~/.oh-my-zsh}/custom}/completions
 
+# Virtualenv auto-activation is handled solely by pyenv-virtualenv's precmd hook
+# (see `pyenv virtualenv-init -` below); the omz `python` plugin's auto_vrun was
+# buggy and fought pyenv over $PATH, so it's intentionally not loaded.
+
 zstyle :omz:plugins:ssh-agent agent-forwarding yes
 zstyle :omz:plugins:ssh-agent identities id_rsa id_ed25519 id_git id_panix id_octopus id_nas1
 
@@ -106,29 +110,9 @@ export GDK_DPI_SCALING=1.25
 # GHC
 [ -f "$HOME/.ghcup/env" ] && source "$HOME/.ghcup/env" # ghcup-env
 
-# SSH Agent
-SSH_ENV="$HOME/.ssh/agent-environment"
-
-function start_agent {
-    echo "Initialising new SSH agent..."
-    /usr/bin/ssh-agent | sed 's/^echo/#echo/' > "${SSH_ENV}"
-    echo succeeded
-    chmod 600 "${SSH_ENV}"
-    . "${SSH_ENV}" > /dev/null
-    /usr/bin/ssh-add;
-}
-
-# Source SSH settings, if applicable
-
-if [ -f "${SSH_ENV}" ]; then
-    . "${SSH_ENV}" > /dev/null
-    #ps ${SSH_AGENT_PID} doesn't work under cywgin
-    ps -ef | grep ${SSH_AGENT_PID} | grep ssh-agent$ > /dev/null || {
-        start_agent;
-    }
-else
-    start_agent;
-fi
+# SSH Agent is managed by the oh-my-zsh ssh-agent plugin (see the zstyle
+# agent-forwarding/identities config above, applied when oh-my-zsh.sh is
+# sourced). No hand-rolled agent bootstrap needed.
 
 # RUST
 [ -f "$HOME/.cargo/env" ] && source "$HOME/.cargo/env"
@@ -196,3 +180,8 @@ _auto_venv_switch() {
 }
 autoload -U add-zsh-hook
 add-zsh-hook chpwd _auto_venv_switch
+
+export FJ_FALLBACK_HOST=http://ceridwen.lan:3000
+
+# opencode
+export PATH="$HOME/.opencode/bin:$PATH"
