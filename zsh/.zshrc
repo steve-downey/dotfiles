@@ -10,7 +10,10 @@ export ZSH="$HOME/.oh-my-zsh"
 # load a random theme each time Oh My Zsh is loaded, in which case,
 # to know which specific one was loaded, run: echo $RANDOM_THEME
 # See https://github.com/ohmyzsh/ohmyzsh/wiki/Themes
-ZSH_THEME="sdowney"
+# Empty: the prompt theme lives in this repo (.config/zsh/themes) and is
+# sourced right after oh-my-zsh.sh, not from ~/.oh-my-zsh/custom, which
+# oh-my-zsh owns and git-ignores.
+ZSH_THEME=""
 
 # Set list of themes to pick from when loading at random
 # Setting this variable when ZSH_THEME=random will cause zsh to load
@@ -86,6 +89,7 @@ zstyle :omz:plugins:ssh-agent agent-forwarding yes
 zstyle :omz:plugins:ssh-agent identities id_rsa id_ed25519 id_git id_panix id_octopus id_nas1
 
 source $ZSH/oh-my-zsh.sh
+source "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/themes/sdowney.zsh-theme"
 
 # User configuration
 
