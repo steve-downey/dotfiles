@@ -22,6 +22,7 @@ ZSH_CUSTOM="$ZDOTDIR/omz-custom"
 # load a random theme each time Oh My Zsh is loaded, in which case,
 # to know which specific one was loaded, run: echo $RANDOM_THEME
 # See https://github.com/ohmyzsh/ohmyzsh/wiki/Themes
+# Found in $ZSH_CUSTOM/themes, which is versioned in this repo.
 ZSH_THEME="sdowney"
 
 # Set list of themes to pick from when loading at random
@@ -87,9 +88,10 @@ plugins=(git gh git-prompt isodate ssh-agent command-not-found kitty)
 fpath+=${ZSH_CUSTOM:-${ZSH:-~/.oh-my-zsh}/custom}/plugins/zsh-completions/src
 fpath+=${ZSH_CUSTOM:-${ZSH:-~/.oh-my-zsh}/custom}/completions
 
-# Virtualenv auto-activation is handled solely by pyenv-virtualenv's precmd hook
-# (see `pyenv virtualenv-init -` below); the omz `python` plugin's auto_vrun was
-# buggy and fought pyenv over $PATH, so it's intentionally not loaded.
+# The omz `python` plugin's auto_vrun was buggy and fought pyenv over $PATH, so
+# it's intentionally not loaded. pyenv-virtualenv activates only pyenv-managed
+# envs named in .python-version; plain project .venv dirs are handled by the
+# _venv_auto chpwd hook below (after the PYENV section).
 
 zstyle :omz:plugins:ssh-agent agent-forwarding yes
 zstyle :omz:plugins:ssh-agent identities id_rsa id_ed25519 id_git id_panix id_octopus id_nas1
@@ -134,23 +136,42 @@ command -v pyenv >/dev/null || export PATH="$PYENV_ROOT/bin:$PATH"
 eval "$(pyenv init -)"
 eval "$(pyenv virtualenv-init -)"
 
+# Project .venv: on cd, activate the nearest enclosing .venv; on leaving that
+# project's tree, deactivate it. Only a venv this hook activated is ever
+# deactivated by it; one you activated by hand is left alone, and an active
+# venv is never replaced. Paths are compared resolved (:A) so symlinked
+# checkouts don't flap.
+_venv_auto() {
+  local dir=$PWD venv=
+  while :; do
+    if [[ -f $dir/.venv/bin/activate ]]; then venv=${dir:A}/.venv; break; fi
+    [[ $dir == / ]] && break
+    dir=${dir:h}
+  done
+  if [[ -n $_VENV_AUTO && ${VIRTUAL_ENV:A} == $_VENV_AUTO && $venv != $_VENV_AUTO ]]; then
+    # Don't let deactivate restore _OLD_VIRTUAL_PATH: that snapshot predates
+    # every PATH edit made since activation (the rest of .zshrc, nvm use, ...).
+    # Drop only the venv's own bin from the PATH as it stands now.
+    local -a keep=(${path:#${VIRTUAL_ENV}/bin})
+    keep=(${keep:#${_VENV_AUTO}/bin})
+    (( $+functions[deactivate] )) && deactivate
+    path=($keep)
+    unset _VENV_AUTO
+  fi
+  if [[ -n $venv && -z $VIRTUAL_ENV ]]; then
+    source $venv/bin/activate && typeset -g _VENV_AUTO=${VIRTUAL_ENV:A}
+  fi
+}
+autoload -Uz add-zsh-hook
+add-zsh-hook chpwd _venv_auto
+# The initial _venv_auto call is at the end of this file, after every PATH edit.
+
 # GO installation
 export PATH=$PATH:/usr/local/go/bin:~/go/bin
 
 # VCPKG
 export VCPKG_ROOT=~/bld/vcpkg/master
 export PATH=$VCPKG_ROOT:$PATH
-
-# Last so these are first in PATH
-# set PATH so it includes user's private bin if it exists
-if [ -d "$HOME/bin" ] ; then
-    PATH="$HOME/bin:$PATH"
-fi
-
-# set PATH so it includes user's private .local/bin if it exists
-if [ -d "$HOME/.local/bin" ] ; then
-    PATH="$HOME/.local/bin:$PATH"
-fi
 
 [ -n "$EAT_SHELL_INTEGRATION_DIR" ] && \
     source "$EAT_SHELL_INTEGRATION_DIR/zsh"
@@ -197,3 +218,37 @@ export FJ_FALLBACK_HOST=http://ceridwen.lan:3000
 
 # opencode
 export PATH="$HOME/.opencode/bin:$PATH"
+
+# Per-machine identity: ~/.config/zsh/host is untracked (one line, e.g.
+# "baguette") and is not synced by stow — it's created once per machine.
+# It selects a tracked, machine-specific config file below, keyed by that
+# name, for things (like which distrobox this host expects) that differ
+# per physical/virtual machine rather than per dotfiles checkout.
+if [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/host" ]]; then
+    export DOTFILES_HOST="$(<"${XDG_CONFIG_HOME:-$HOME/.config}/zsh/host")"
+    [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/hosts/${DOTFILES_HOST}.zsh" ]] && \
+        source "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/hosts/${DOTFILES_HOST}.zsh"
+fi
+
+export BROWSER="$HOME/.local/bin/xdg-open"
+
+# emacs vterm
+if [[ "$INSIDE_EMACS" = 'vterm' ]] \
+       && [[ -f "${EMACS_VTERM_PATH}/etc/emacs-vterm-zsh.sh" ]]; then
+    source "${EMACS_VTERM_PATH}/etc/emacs-vterm-zsh.sh"
+fi
+
+# Last so these are first in PATH
+# set PATH so it includes user's private bin if it exists
+if [ -d "$HOME/bin" ] ; then
+    PATH="$HOME/bin:$PATH"
+fi
+
+# set PATH so it includes user's private .local/bin if it exists
+if [ -d "$HOME/.local/bin" ] ; then
+    PATH="$HOME/.local/bin:$PATH"
+fi
+
+# Activate a project .venv for a shell started inside one. Last, so the venv's
+# bin leads PATH just as it does after a cd into the project.
+_venv_auto

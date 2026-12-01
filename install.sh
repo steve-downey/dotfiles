@@ -19,6 +19,10 @@
 # Without one, stows the defaults for a personal machine from this repo.
 # All stowing uses --no-folding: directories in $HOME stay real, so files that
 # tools create there never land in a repo by accident.
+#
+# Every mode also reports missing dependencies (things these dotfiles load but
+# do not carry). --fix points each repo's git hooks at its .githooks/, so later
+# pulls that add, move or delete files rerun this script on their own.
 
 set -uo pipefail
 
@@ -31,7 +35,7 @@ esac
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 manifest="${1:-${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/manifest}"
-default_packages=(zsh bash git ssh tmux stow dotfiles-sync personal)
+default_packages=(zsh bash git ssh tmux stow dotfiles-sync personal claude elan fontconfig ghostty)
 backup="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles/replaced/$(date +%Y%m%dT%H%M%S)"
 
 command -v stow >/dev/null || { echo "error: stow not found (apt install stow)" >&2; exit 1; }
@@ -80,7 +84,7 @@ for i in "${!R[@]}"; do
         [[ -d $repo/$pkg ]] || { echo "MISSING-PACKAGE $repo/$pkg"; blocked=1; continue; }
         while IFS= read -r -d '' src; do
             rel=${src#"$repo/$pkg"/}
-            [[ $rel == README.md ]] && continue
+            [[ $rel == README.md || ${rel##*/} == .gitignore ]] && continue   # stow ignores these too
             dst="$HOME/$rel"
 
             # a folded parent: some ancestor of dst is a symlink to a directory
@@ -120,6 +124,38 @@ for i in "${!R[@]}"; do
     done
 done
 
+# Things these dotfiles load but do not carry. Reported, not installed:
+# each has its own installer, and which ones a machine wants is its call.
+# shellcheck disable=SC2016  # the inner bash expands these
+check_dependencies() {
+    local zsh_dir=${ZSH:-$HOME/.oh-my-zsh}
+    local zsh_custom=${XDG_CONFIG_HOME:-$HOME/.config}/zsh/omz-custom
+    local missing=0
+    want() {  # want <description> <test...>
+        local what=$1; shift
+        if ! "$@" >/dev/null 2>&1; then
+            echo "MISSING  $what"
+            missing=$((missing + 1))
+        fi
+    }
+    want "oh-my-zsh ($zsh_dir): .zshrc sources it" \
+        test -f "$zsh_dir/oh-my-zsh.sh"
+    want "zsh-completions plugin ($zsh_custom/plugins/zsh-completions)" \
+        test -d "$zsh_custom/plugins/zsh-completions"
+    want "pyenv: .zshrc runs 'pyenv init'" \
+        bash -c 'command -v pyenv || test -x "$HOME/.pyenv/bin/pyenv"'
+    want "pyenv-virtualenv: .zshrc runs 'pyenv virtualenv-init'" \
+        bash -c 'PATH="$HOME/.pyenv/bin:$PATH" pyenv commands | grep -qx virtualenv-init'
+    want "tpm (~/.tmux/plugins/tpm): tmux.conf clones it on first start" \
+        test -d "$HOME/.tmux/plugins/tpm"
+    want "nvm (~/.config/nvm/nvm.sh): optional, .zshrc skips it if absent" \
+        test -s "${XDG_CONFIG_HOME:-$HOME/.config}/nvm/nvm.sh"
+    want "host name file (~/.config/zsh/host): per-machine zsh config is skipped without it" \
+        test -s "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/host"
+    ((missing)) || echo "deps: all present"
+}
+check_dependencies
+
 if [[ $mode == check ]]; then
     if (( blocked )); then echo "check: DIFFERS/MISSING-PACKAGE present; reconcile before --fix"; else echo "check: ok"; fi
     exit $blocked
@@ -130,6 +166,8 @@ if (( blocked )); then
 fi
 
 # 3. stow
+# ~/.ssh must be private; stow would create it with the default mode.
+[[ -d $HOME/.ssh ]] || act mkdir -m 700 "$HOME/.ssh"
 for i in "${!R[@]}"; do
     args=(--no-folding --target "$HOME" --dir "${R[i]}" --stow)  # not --restow: its unstow scan of all of $HOME trips on absolute links (stow 2.3.1)
     [[ $mode == dry ]] && args+=(--simulate)
@@ -137,4 +175,13 @@ for i in "${!R[@]}"; do
     stow "${args[@]}" ${P[i]} || exit 1
 done
 [[ -d ${backup} ]] && echo "replaced files kept in $backup"
+
+# 4. git hooks: rerun this script after pulls that add, move or delete files
+for repo in "${R[@]}"; do
+    [[ -d $repo/.githooks ]] || continue
+    current=$(git -C "$repo" config --get core.hooksPath || true)
+    [[ $current == .githooks ]] && continue
+    echo "hooks    ${repo/#"$HOME"/\~}: core.hooksPath .githooks (was: ${current:-unset})"
+    act git -C "$repo" config core.hooksPath .githooks
+done
 echo "done"

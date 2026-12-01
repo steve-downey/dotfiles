@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Shared by post-merge and post-rewrite: rerun install.sh when the commits
+# just brought in add, delete, rename or retype a file (install.sh --fix:
+# safe repairs, then stow; it stops short of anything that needs a person). Edits to files that
+# already exist need nothing, since their links already point into the repo.
+#
+#   restow-if-paths-changed <old-rev> <new-rev>
+
+set -uo pipefail
+
+old=$1 new=$2
+top=$(git rev-parse --show-toplevel) || exit 0
+git rev-parse -q --verify "$old^{commit}" >/dev/null || exit 0
+
+changed=$(git diff --name-status --no-renames --diff-filter=ADT "$old" "$new" --)
+[[ -n $changed ]] || exit 0
+
+echo "dotfiles: files were added, removed or moved; rerunning install.sh"
+printf '%s\n' "$changed" | sed 's/^/  /'
+# A failure here must not look like a failed merge: report it and carry on.
+"$top/install.sh" --fix || echo "dotfiles: install.sh failed; run it by hand" >&2
+exit 0

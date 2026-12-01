@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# After 'pull --rebase' (or any rebase), restow if it moved files around.
+# Not after 'commit --amend': that only rewrites local work already stowed.
+[[ ${1:-} == rebase ]] || exit 0
+exec "$(git rev-parse --show-toplevel)/.githooks/restow-if-paths-changed" ORIG_HEAD HEAD

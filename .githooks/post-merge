@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# After a merge or merge-style pull, restow if the merge moved files around.
+# ORIG_HEAD is the commit HEAD pointed at before the merge.
+exec "$(git rev-parse --show-toplevel)/.githooks/restow-if-paths-changed" ORIG_HEAD HEAD
