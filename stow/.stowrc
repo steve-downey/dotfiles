@@ -1,3 +1,4 @@
 --ignore=share/info/dir
+--ignore=share/emacs/site-lisp
 --ignore=\.lesshst
 --ignore=\.viminfo

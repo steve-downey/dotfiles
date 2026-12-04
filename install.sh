@@ -84,7 +84,7 @@ for i in "${!R[@]}"; do
         [[ -d $repo/$pkg ]] || { echo "MISSING-PACKAGE $repo/$pkg"; blocked=1; continue; }
         while IFS= read -r -d '' src; do
             rel=${src#"$repo/$pkg"/}
-            [[ $rel == README.md || ${rel##*/} == .gitignore ]] && continue   # stow ignores these too
+            [[ $rel == README.md || ${rel##*/} == .gitignore || $rel == *~ ]] && continue   # stow ignores these too
             dst="$HOME/$rel"
 
             # a folded parent: some ancestor of dst is a symlink to a directory
@@ -97,11 +97,12 @@ for i in "${!R[@]}"; do
                         real=$(readlink -f "$d")
                         act rm "$d"; act mkdir -p "$d"
                         if [[ -d $real ]]; then
-                            # recreate per-file links so nothing changes yet
+                            # recreate per-file links so nothing changes yet;
+                            # relative, as stow only claims relative links
                             while IFS= read -r -d '' f; do
                                 fr=${f#"$real"/}
                                 act mkdir -p "$d/$(dirname "$fr")"
-                                act ln -s "$f" "$d/$fr"
+                                act ln -sr "$f" "$d/$fr"
                             done < <(find "$real" -type f -print0)
                         fi
                     fi
@@ -109,7 +110,10 @@ for i in "${!R[@]}"; do
                 d=$(dirname "$d")
             done
 
-            if [[ -L $dst && $(readlink -f "$dst") == "$(readlink -f "$src")" ]]; then
+            # ok only if relative: stow calls an absolute link, even to the
+            # right file, "not owned by stow"; those fall through to 'same'
+            if [[ -L $dst && $(readlink "$dst") != /* &&
+                  $(readlink -f "$dst") == "$(readlink -f "$src")" ]]; then
                 continue    # ok
             elif [[ ! -e $dst && ! -L $dst ]]; then
                 echo "new      $rel"
