@@ -8,3 +8,6 @@ zsh/.zsh_history
 
 # Tool receipts are not config
 uv/
+
+# Editor backups (emacs ~ and undo-tree files); stow ignores them too
+*~
