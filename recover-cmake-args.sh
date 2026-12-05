@@ -87,7 +87,8 @@ for ((pass = 1; pass <= max_passes; pass++)); do
     done
     rm -rf "$scratch/b"
     echo "pass $pass: configuring $src with ${#args[@]} recovered settings" >&2
-    "$cmake_bin" -S "$cfg_src" -B "$scratch/b" -G "$gen" "${args[@]}" > "$scratch/log.$pass" 2>&1 \
+    # from inside scratch: a relative path that slips through lands there
+    (cd "$scratch" && exec "$cmake_bin" -S "$cfg_src" -B "$scratch/b" -G "$gen" "${args[@]}") > "$scratch/log.$pass" 2>&1 \
         || { echo "  configure FAILED (exit $?); later passes would compare a partial cache:" >&2
              grep -a -A8 'CMake Error' "$scratch/log.$pass" | head -30 >&2
              failed=1; }
