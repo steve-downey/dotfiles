@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Merge zsh EXTENDED_HISTORY files and write the result to stdout.
+
+Each distinct entry is kept once, ordered by start time; entries from the same
+second keep the order they had in the files. Multi-line entries stay whole.
+Running it again on its own output changes nothing, so it can be rerun to
+pick up what other shells appended to an old file.
+
+    zsh-history-merge ~/.zsh_history ~/.local/state/zsh/history > merged \
+      && cat merged > ~/.local/state/zsh/history
+
+Write through `cat >` rather than `mv` so the history file keeps its
+permissions, and do not redirect straight onto an input file.
+"""
+import re
+import sys
+
+START = re.compile(rb"^: \d+:\d+;")
+
+
+def entries(path):
+    current = None
+    with open(path, "rb") as f:
+        for line in f.read().split(b"\n"):
+            if START.match(line):
+                if current is not None:
+                    yield current
+                current = line
+            elif current is not None:
+                current += b"\n" + line
+    if current is not None:
+        yield current
+
+
+def main(paths):
+    if not paths:
+        sys.exit(__doc__)
+    seen, merged = set(), []
+    for path in paths:
+        for entry in entries(path):
+            entry = entry.rstrip(b"\n")
+            if entry and entry not in seen:
+                seen.add(entry)
+                merged.append(entry)
+    merged.sort(key=lambda e: int(e[2 : e.index(b":", 2)]))
+    sys.stdout.buffer.write(b"".join(e + b"\n" for e in merged))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

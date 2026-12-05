@@ -11,6 +11,10 @@ export ZSH="$HOME/.oh-my-zsh"
 export XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
 HISTFILE="$XDG_STATE_HOME/zsh/history"
+# oh-my-zsh only raises these to its defaults (50000 and 10000). A SAVEHIST
+# below HISTSIZE trims the file each time it is rewritten, so keep them equal.
+HISTSIZE=50000
+SAVEHIST=50000
 ZSH_COMPDUMP="$XDG_CACHE_HOME/zsh/zcompdump-${HOST%%.*}-${ZSH_VERSION}"
 [[ -d ${HISTFILE:h} ]] || mkdir -p ${HISTFILE:h}
 [[ -d ${ZSH_COMPDUMP:h} ]] || mkdir -p ${ZSH_COMPDUMP:h}
