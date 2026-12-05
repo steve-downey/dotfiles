@@ -51,6 +51,44 @@ but the number is never the identity. Carry both (`### Stage 3 —
 numbers shift the moment a stage splits or an amendment inserts one, and
 nothing goes back to fix the references that shifted.
 
+## How work lands
+
+`main` moves from releasable to releasable. Each repo says what releasable
+means for it. Green CI alone is rarely the whole of it: generated files match
+their sources, and what the project publishes says what the code does.
+
+**Work lands by merge commit.** Fast-forward is for syncing a branch with what
+is already published, never for landing work. Do not squash: a squash makes
+every line of a feature point at one commit, and `git blame` then gives the
+wrong reason for the line. Both have their place before publishing, in an
+interactive rebase that cleans up exploratory work. A later reader should see
+neither.
+
+Three levels, and `git log --first-parent` is the view at each:
+
+- **`main`** records features.
+- **A feature branch** records complete thoughts. A pull request into it is one
+  thought: reviewed and green, and not necessarily something anyone would
+  consume yet. It lives a day, perhaps a week, and not a month unless the work
+  is suspended. It closes with a `--no-ff` merge into `main`, whose message
+  describes the feature for a reader who will never open the pull requests,
+  and is then deleted. It is not a standing `develop` or `next`.
+- **A pull request's branch** holds the real commits.
+
+Pull requests in flight at once that depend on each other stack on each other,
+and retarget to the feature branch as the ones below land. If a feature branch
+outlives its week, merge `main` into it; do not rebase it under open pull
+requests.
+
+**What is true on its own goes straight to `main`**, not through a feature
+branch: a conformance fix, a tool pin, a CI change, an instruction file.
+
+A merge made only to carry a fix up a stack is a sync, not landed work. Rebase
+it away before the feature branch closes.
+
+When asked for stacked pull requests on anything larger than one thought, ask
+whether they land in a feature branch before basing the first one on `main`.
+
 ## Git remote names
 
 A remote is named either for its **role** in a fork relationship or for **where
