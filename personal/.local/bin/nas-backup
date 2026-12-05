@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Copy the trees that only exist on this machine to whichever NASes answer.
+#
+#   nas-backup [--check] [--dry-run] [TARGET...]
+#
+#   --check    report which targets are reachable and when each last
+#              succeeded; copy nothing
+#   --dry-run  run rsync with -n
+#   TARGET     nas1 and/or ceridwen (default: both)
+#
+# nas1 is the real backup: it is in turn backed up offsite to Backblaze.
+# ceridwen is the portable second copy. A target that does not answer is
+# skipped. Exit status: 0 if nas1 got a good copy, 2 if nas1 was unreachable
+# but another target succeeded, 1 on any rsync failure or if nothing was
+# reachable. A nonzero exit marks the systemd unit failed, so
+# `systemctl --user --failed` shows it.
+#
+# Each target gets <dest>/<host>/<name>/ per source, mirrored with --delete;
+# files deleted or replaced since the previous run move to
+# <dest>/<host>/deleted/<date>/<name>/ and are kept for $keep_days days.
+#
+# Build trees (any directory named build or .build) are skipped: they are
+# regenerable, and in ~/src they are well over half the bytes. The Synology
+# Drive backup skips them for the same reason.
+#
+# Settings can be overridden in ~/.config/nas-backup/config (bash), e.g.
+#   sources+=("$HOME/notes")
+#   dest[ceridwen]=elsewhere
+
+# shellcheck disable=SC2029  # remote paths are meant to expand here
+set -uo pipefail
+
+mode=run
+while [[ $# -gt 0 && $1 == --* ]]; do
+    case $1 in
+        --check) mode=check ;;
+        --dry-run|-n) mode=dry ;;
+        *) echo "usage: $0 [--check] [--dry-run] [TARGET...]" >&2; exit 1 ;;
+    esac
+    shift
+done
+
+host=$(hostname -s)
+state=${XDG_STATE_HOME:-$HOME/.local/state}
+sources=("$HOME/src" "$state/dotfiles/inventory")
+excludes=(build/ .build/)
+primary=nas1
+order=(nas1 ceridwen)
+declare -A dest=(
+    [nas1]=/volume1/homes/$USER/Backup/rsync
+    [ceridwen]=backup              # relative: under the login's home
+)
+keep_days=30
+
+conf=${XDG_CONFIG_HOME:-$HOME/.config}/nas-backup/config
+# shellcheck source=/dev/null
+[[ -r $conf ]] && . "$conf"
+
+targets=("$@")
+((${#targets[@]})) || targets=("${order[@]}")
+stamps=$state/nas-backup
+mkdir -p "$stamps"
+
+ssh_opts=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=30 -o LogLevel=ERROR)
+reachable() { ssh "${ssh_opts[@]}" "$1" true 2>/dev/null; }
+log() { printf '%s %s\n' "$(date +%T)" "$*"; }
+
+if [[ $mode == check ]]; then
+    for t in "${targets[@]}"; do
+        last=$(cat "$stamps/$t.ok" 2>/dev/null || echo never)
+        if reachable "$t"; then r=up; else r=DOWN; fi
+        printf '%-10s %-5s last good copy: %s\n' "$t" "$r" "$last"
+    done
+    exit 0
+fi
+
+# one run at a time; a second one (timer catching up, or by hand) just leaves
+exec 9> "${XDG_RUNTIME_DIR:-/tmp}/nas-backup.lock"
+flock -n 9 || { log "another nas-backup is running; leaving"; exit 0; }
+
+today=$(date +%F)
+declare -A result=()
+for t in "${targets[@]}"; do
+    [[ -n ${dest[$t]:-} ]] || { log "$t: no destination configured"; result[$t]=fail; continue; }
+    if ! reachable "$t"; then
+        log "$t: unreachable, skipped"
+        result[$t]=down
+        continue
+    fi
+    base=${dest[$t]}/$host
+    # remote rsync may predate --mkpath (nas1 has 3.1.2)
+    ssh "${ssh_opts[@]}" "$t" "mkdir -p '$base'" || { result[$t]=fail; continue; }
+    result[$t]=ok
+    for src in "${sources[@]}"; do
+        [[ -d $src ]] || { log "$t: $src missing, skipped"; continue; }
+        name=${src##*/}
+        args=(-aH --delete --numeric-ids --partial
+              --backup "--backup-dir=../deleted/$today/$name"
+              -e "ssh ${ssh_opts[*]}")
+        for x in "${excludes[@]}"; do args+=("--exclude=$x"); done
+        [[ $mode == dry ]] && args+=(-n --itemize-changes)
+        log "$t: $src -> $base/$name"
+        rsync "${args[@]}" "$src/" "$t:$base/$name/"
+        rc=$?
+        # 24: files vanished during the copy, normal for a live tree
+        if ((rc != 0 && rc != 24)); then
+            log "$t: rsync exited $rc for $src"
+            result[$t]=fail
+        fi
+    done
+    if [[ ${result[$t]} == ok && $mode == run ]]; then
+        date '+%F %T' > "$stamps/$t.ok"
+        # expire old deleted/<date> dirs, comparing here: the remote sh
+        # may be dash, which has no string <
+        cutoff=$(date -d "-$keep_days days" +%F)
+        old=()
+        while IFS= read -r d; do
+            [[ $d =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $d < $cutoff ]] && old+=("'$base/deleted/$d'")
+        done < <(ssh "${ssh_opts[@]}" "$t" "ls '$base/deleted' 2>/dev/null")
+        if ((${#old[@]})); then
+            log "$t: expiring ${#old[@]} deleted/ dirs older than $cutoff"
+            ssh "${ssh_opts[@]}" "$t" "rm -rf ${old[*]}"
+        fi
+    fi
+    log "$t: ${result[$t]}"
+done
+
+any_ok=0; any_fail=0
+for t in "${targets[@]}"; do
+    case ${result[$t]} in ok) any_ok=1 ;; fail) any_fail=1 ;; esac
+done
+((any_fail)) && exit 1
+((any_ok)) || { log "no target reachable"; exit 1; }
+if [[ " ${targets[*]} " == *" $primary "* && ${result[$primary]:-} != ok ]]; then
+    log "$primary (the offsite-backed copy) was not reached"
+    exit 2
+fi
+exit 0

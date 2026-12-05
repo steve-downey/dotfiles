@@ -1,0 +1,11 @@
+[Unit]
+Description=Copy ~/src and the harvest inventory to nas1 and ceridwen
+Documentation=file:%h/.local/bin/nas-backup
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/nas-backup
+Nice=10
+IOSchedulingClass=idle
