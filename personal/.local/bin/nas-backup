@@ -19,9 +19,12 @@
 # files deleted or replaced since the previous run move to
 # <dest>/<host>/deleted/<date>/<name>/ and are kept for $keep_days days.
 #
-# Build trees (any directory named build or .build) are skipped: they are
-# regenerable, and in ~/src they are well over half the bytes. The Synology
-# Drive backup skips them for the same reason.
+# Build trees are skipped: any directory named build or .build, and any
+# CMake build directory (one holding a CMakeCache.txt but no .git), which
+# catches build-gcc-14, build-main and the like. They are regenerable, and in
+# ~/src they are well over half the bytes. The Synology Drive backup skips
+# them for the same reason. Copies of them already on a target are deleted
+# (--delete-excluded), into deleted/<date>/ like anything else.
 #
 # Settings can be overridden in ~/.config/nas-backup/config (bash), e.g.
 #   sources+=("$HOME/notes")
@@ -78,6 +81,17 @@ fi
 exec 9> "${XDG_RUNTIME_DIR:-/tmp}/nas-backup.lock"
 flock -n 9 || { log "another nas-backup is running; leaving"; exit 0; }
 
+# CMake build directories under $1, as anchored rsync excludes, in a file
+cmake_builds() {
+    local out=$tmp/${1//\//_}.exclude
+    [[ -f $out ]] || (cd "$1" && find . \( -name .git -o -name node_modules -o -name build -o -name .build \) -prune \
+                         -o -name CMakeCache.txt -printf '%h\n' \
+                     | while IFS= read -r d; do [[ -e $d/.git ]] || printf '/%s/\n' "${d#./}"; done) > "$out"
+    printf '%s' "$out"
+}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
 today=$(date +%F)
 declare -A result=()
 for t in "${targets[@]}"; do
@@ -94,7 +108,8 @@ for t in "${targets[@]}"; do
     for src in "${sources[@]}"; do
         [[ -d $src ]] || { log "$t: $src missing, skipped"; continue; }
         name=${src##*/}
-        args=(-aH --delete --numeric-ids --partial
+        args=(-aH --delete --delete-excluded --numeric-ids --partial
+              "--exclude-from=$(cmake_builds "$src")"
               --backup "--backup-dir=../deleted/$today/$name"
               -e "ssh ${ssh_opts[*]}")
         for x in "${excludes[@]}"; do args+=("--exclude=$x"); done
