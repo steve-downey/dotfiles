@@ -145,6 +145,31 @@ host only is deleted. Host-specific content, such as `.forgejo/workflows/`,
 goes everywhere too; a forge that has no use for it ignores it. A remote left
 behind for lack of connectivity is reported as behind, not counted as done.
 
+## Markdown is written one sentence per line; code keeps a column limit
+
+**Markdown has no column limit.**
+Write each sentence on its own line, and separate paragraphs with a single blank line.
+Do not wrap a sentence, however long it is.
+
+Markdown is almost always read rendered, not read directly, and a line break inside a paragraph renders as a space.
+So wrapping is invisible to a reader and shows only in a diff, as noise: rewrapping a paragraph marks every line after the edit as changed.
+One sentence per line keeps a change to one sentence on one line.
+
+- A bold label that opens a field, such as `**Status.**`, starts a line and stays with the sentence it introduces.
+  So does the date that opens a log entry.
+- Inside a list item, continuation lines are indented to the item's text.
+- Where a repo lints Markdown, the line-length rule (`MD013` in markdownlint) is off.
+  If it is on, turning it off is part of the same change as the prose.
+- Generated Markdown is left to its generator, and vendored Markdown to its upstream.
+
+**Code is different.**
+It is read as written and usually not rendered, so it is limited in line length, for good cognitive reasons.
+The limit is whatever the repo's primary `.clang-format` says.
+Where nothing says, use the Lakosian 79 columns, which also stays clear of the historical trouble with Mac, DOS and Unix end-of-line markers.
+
+This is the convention for new and edited prose.
+Reflowing a whole file or repo to it is its own commit, mechanical and checked to render the same, and never mixed with a change to what the text says.
+
 ## WG21 papers and public writing
 
 - **Paper files are named by name, not number**: `papers/algorithms-for-trees.md`,
