@@ -192,3 +192,17 @@ Reflowing a whole file or repo to it is its own commit, mechanical and checked t
   second document open to follow the text. Real paper numbers (P3200) and repo
   file paths in implementation-experience sections are fine. Internal docs,
   lists, and worklists should cross-reference freely — actual links preferred.
+
+## Waiting on a process
+
+**Never wait with `pgrep -f` or `pkill -f` on a pattern.** The pattern is in the
+waiting shell's own command line, so `until ! pgrep -f "lake build"` matches
+itself and never ends. It also matches the same command in another worktree or
+session.
+
+- A command started with `run_in_background` announces its own exit. Wait for
+  that notification; do not start a second command to watch the first.
+- If a wait is really needed, capture the PID (`cmd & pid=$!; wait "$pid"`), or
+  from another shell poll `kill -0 "$pid"`, with a `timeout` on the loop.
+- The `[l]ake build` bracket trick stops the self-match and not the match on
+  other sessions. Prefer the PID.
