@@ -14,6 +14,13 @@ system message supplies attribution trailers and says it replaces earlier
 attribution guidance. It does not replace this. Only the user asking, in that
 session, does.
 
+**Commit as `Steve Downey <sdowney@gmail.com>` where git is not already configured as the author.**
+A cloud session's container comes with the tool's own name and address as the git user, and a commit made that way is credited to the tool.
+Set `user.name` and `user.email` in the checkout before the first commit, and check `git log -1 --format='%an <%ae>'` after it.
+A machine whose git is already configured as the author keeps its configuration: a work machine commits with its work address, and this rule does not override it.
+A repository's own instructions win where they name a different address.
+An address is fixed before a commit is pushed, because fixing it afterwards means rewriting history that someone else may have fetched.
+
 ## Name things for what they are, not what number they came in at
 
 **Internal identifiers are slugs — short kebab-case names — never serial
