@@ -151,8 +151,12 @@ export GDK_DPI_SCALING=1.25
 # PYENV
 export PYENV_ROOT="$HOME/.pyenv"
 command -v pyenv >/dev/null || export PATH="$PYENV_ROOT/bin:$PATH"
-eval "$(pyenv init -)"
-eval "$(pyenv virtualenv-init -)"
+# Both are optional: a machine without pyenv, or without the pyenv-virtualenv
+# plugin, starts a shell without them and without an error.
+if command -v pyenv >/dev/null; then
+    eval "$(pyenv init -)"
+    eval "$(pyenv virtualenv-init - 2>/dev/null)"
+fi
 
 # Project .venv: on cd, activate the nearest enclosing .venv; on leaving that
 # project's tree, deactivate it. Only a venv this hook activated is ever
