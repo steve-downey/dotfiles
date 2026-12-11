@@ -97,6 +97,20 @@ fpath+=${ZSH_CUSTOM:-${ZSH:-~/.oh-my-zsh}/custom}/completions
 # envs named in .python-version; plain project .venv dirs are handled by the
 # _venv_auto chpwd hook below (after the PYENV section).
 
+# The ssh-agent plugin trusts any SSH_AUTH_SOCK it inherits. One that is not a
+# socket (stale, or set by another shell's config) makes every ssh-add fail, so
+# replace it with the user-service agent's socket where there is one, and
+# otherwise drop it so that the plugin starts an agent. The distro names the
+# socket: openssh_agent on Debian and Ubuntu, ssh-agent.socket elsewhere.
+if [[ ! -S ${SSH_AUTH_SOCK:-} ]]; then
+    unset SSH_AUTH_SOCK
+    for _s in ${XDG_RUNTIME_DIR:-/run/user/$UID}/{openssh_agent,ssh-agent.socket}(N=); do
+        export SSH_AUTH_SOCK=$_s
+        break
+    done
+    unset _s
+fi
+
 zstyle :omz:plugins:ssh-agent agent-forwarding yes
 zstyle :omz:plugins:ssh-agent identities id_rsa id_ed25519 id_git id_panix id_octopus id_nas1
 
