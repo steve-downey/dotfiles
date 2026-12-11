@@ -9,6 +9,8 @@
 # Edits made on the machine are committed there (tracked files only; new
 # untracked files are reported, never added). main is where host branches
 # converge; a warning says when main has not absorbed a host branch's config.
+# A machine with no host/<host> branch, local or on the remote, has not opted
+# in: it stays on whatever it has checked out, and nothing is snapshotted.
 #
 # Configuration, ~/.config/dotfiles/manifest (also read by install.sh):
 #   repo    <path> <package>...   a stowed repo to snapshot
@@ -50,6 +52,7 @@ history_files=(
 )
 
 warnings=()
+unhosted=()     # repos with no host branch: left where they are
 warn() { warnings+=("$*"); }
 
 # shellcheck disable=SC2088  # matching a literal ~ on purpose
@@ -86,6 +89,13 @@ snapshot() {
     [[ $gitdir = /* ]] || gitdir="$repo/$gitdir"
 
     local head; head=$("${g[@]}" symbolic-ref -q --short HEAD)
+    local remote; remote=$("${g[@]}" config dotfiles.remote || echo origin)
+    if [[ $head != "$branch" ]] &&
+       ! "${g[@]}" rev-parse -q --verify "refs/heads/$branch" >/dev/null &&
+       ! "${g[@]}" rev-parse -q --verify "refs/remotes/$remote/$branch" >/dev/null; then
+        unhosted+=("$name")
+        return 1
+    fi
     if [[ $head != "$branch" ]]; then
         warn "$name: on '${head:-detached HEAD}', not $branch; not snapshotting"
         return 1
@@ -226,6 +236,8 @@ fi
 if (( ${#warnings[@]} )); then
     echo "dotfiles-sync ($host):" >&2
     printf '  - %s\n' "${warnings[@]}" >&2
+elif [[ $mode == status ]] && (( ${#unhosted[@]} )); then
+    echo "dotfiles-sync ($host): no $branch branch for ${unhosted[*]}; nothing to snapshot"
 elif [[ $mode == status ]]; then
     echo "dotfiles-sync ($host): all repos on $branch and absorbed into main"
 fi

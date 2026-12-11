@@ -55,3 +55,4 @@ never added), pushes in the background, and once per boot warns when `main` has
 not absorbed the host branch's config. Absorb by merging the host branch into
 `main`; settings that are truly machine-specific belong in a host file instead.
 `dotfiles-sync --status` reports at any time.
+A machine with no `host/<hostname>` branch, local or on the remote, has not opted in: its checkout stays on `main` and nothing is snapshotted.
