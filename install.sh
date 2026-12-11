@@ -21,7 +21,9 @@
 # tools create there never land in a repo by accident.
 #
 # Every mode also reports missing dependencies (things these dotfiles load but
-# do not carry). --fix points each repo's git hooks at its .githooks/, so later
+# do not carry). --fix clones the ones the shell cannot start cleanly without
+# (oh-my-zsh and its plugins); the rest are reported and left to the machine.
+# --fix also points each repo's git hooks at its .githooks/, so later
 # pulls that add, move or delete files rerun this script on their own.
 
 set -uo pipefail
@@ -128,8 +130,11 @@ for i in "${!R[@]}"; do
     done
 done
 
-# Things these dotfiles load but do not carry. Reported, not installed:
-# each has its own installer, and which ones a machine wants is its call.
+# Things these dotfiles load but do not carry. Two kinds:
+#   need  a git checkout .zshrc loads unconditionally. --fix clones it, before
+#         stowing, so the config never lands ahead of what it sources.
+#   want  reported, not installed: each has its own installer, and which ones
+#         a machine wants is its call.
 # shellcheck disable=SC2016  # the inner bash expands these
 check_dependencies() {
     local zsh_dir=${ZSH:-$HOME/.oh-my-zsh}
@@ -142,10 +147,25 @@ check_dependencies() {
             missing=$((missing + 1))
         fi
     }
-    want "oh-my-zsh ($zsh_dir): .zshrc sources it" \
-        test -f "$zsh_dir/oh-my-zsh.sh"
-    want "zsh-completions plugin ($zsh_custom/plugins/zsh-completions)" \
-        test -d "$zsh_custom/plugins/zsh-completions"
+    need() {  # need <description> <file that proves it> <dir> <git url>
+        local what=$1 proof=$2 dir=$3 url=$4
+        [[ -e $proof ]] && return
+        if [[ $mode != check ]]; then
+            echo "install  $what"
+            act mkdir -p "$(dirname "$dir")"
+            act git clone --quiet --depth 1 "$url" "$dir"
+            [[ $mode == dry || -e $proof ]] && return
+        fi
+        echo "MISSING  $what"
+        missing=$((missing + 1))
+    }
+    need "oh-my-zsh ($zsh_dir): .zshrc sources it" \
+        "$zsh_dir/oh-my-zsh.sh" "$zsh_dir" \
+        https://github.com/ohmyzsh/ohmyzsh.git
+    need "zsh-completions plugin ($zsh_custom/plugins/zsh-completions)" \
+        "$zsh_custom/plugins/zsh-completions/src" \
+        "$zsh_custom/plugins/zsh-completions" \
+        https://github.com/zsh-users/zsh-completions.git
     want "pyenv: .zshrc runs 'pyenv init'" \
         bash -c 'command -v pyenv || test -x "$HOME/.pyenv/bin/pyenv"'
     want "pyenv-virtualenv: .zshrc runs 'pyenv virtualenv-init'" \
