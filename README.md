@@ -45,7 +45,12 @@ from a host package in a private repo:
 
 `./install.sh` checks `$HOME` against it (`--check`, the default), repairs what
 is safe (`--fix`), and stows with `--no-folding`. Without a manifest it stows the
-personal-machine defaults.
+personal-machine defaults. A target that another repo's package has stowed (a
+private overlay's `.gitconfig`, say) is reported as `elsewhere` and left to
+that repo. `-v` shows the diff behind every `DIFFERS`, `elsewhere` and
+`uncommitted` line; `--adopt` takes a `DIFFERS` file into the repo, as
+`stow --adopt` would, when `git diff` can show and undo it. `--help` lists the
+rest.
 
 ## Host branches
 

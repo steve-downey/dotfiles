@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Stow dotfile packages into $HOME, after checking that $HOME is in a known state.
 #
-#   install.sh [--check|--fix|--dry-run] [manifest]
+#   install.sh [--check|--fix|--dry-run] [--adopt] [-v] [manifest]
 #
 #   --check    (default) classify every target; change nothing
 #   --fix      repair what is safe to repair, then stow:
@@ -11,8 +11,23 @@
 #                         by a real dir of per-file links to the same targets
 #                STALE    dangling link into a dotfiles repo: removed
 #              DIFFERS (real file, different content) is never touched; it
-#              blocks stowing until reconciled by hand.
+#              blocks stowing until reconciled by hand, or by --adopt.
 #   --dry-run  like --fix, printing actions instead of doing them
+#   --adopt    with --fix (implied) or --dry-run: take each DIFFERS real file
+#              into the repo instead of blocking, the way stow --adopt does,
+#              then link it. Only when the repo's copy is a tracked file with
+#              no uncommitted changes, so 'git diff' shows exactly what was
+#              adopted and 'git checkout' undoes it. The $HOME file is also
+#              kept in the replaced/ backup.
+#   -v, --verbose  show the diff behind each DIFFERS, elsewhere and
+#              uncommitted line
+#
+# Also reported, never blocking or touched:
+#   elsewhere    the target is a link stow laid down from a package in a
+#                different git repo (e.g. a private overlay); that repo owns it,
+#                and stow is told to leave it alone
+#   uncommitted  the target is linked here, but the repo file has changes not
+#                committed, or is untracked
 #
 # manifest (default ~/.config/dotfiles/manifest), one line per repo:
 #   repo <path> <package>...
@@ -28,12 +43,25 @@
 
 set -uo pipefail
 
-mode=check
-case "${1:-}" in
-    --check) shift ;;
-    --fix) mode=fix; shift ;;
-    --dry-run|-n) mode=dry; shift ;;
-esac
+mode=check explicit_check=0 adopt=0 verbose=0
+while (( $# )); do
+    case $1 in
+        --check) mode=check; explicit_check=1 ;;
+        --fix) mode=fix ;;
+        --dry-run|-n) mode=dry ;;
+        --adopt) adopt=1 ;;
+        --verbose|-v) verbose=1 ;;
+        -h|--help) sed -n '2,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
+        --) shift; break ;;
+        -*) echo "error: unknown option $1 (see --help)" >&2; exit 2 ;;
+        *) break ;;
+    esac
+    shift
+done
+if (( adopt )) && [[ $mode == check ]]; then
+    (( explicit_check )) && { echo "error: --adopt changes things; use it with --fix or --dry-run" >&2; exit 2; }
+    mode=fix
+fi
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 manifest="${1:-${XDG_CONFIG_HOME:-$HOME/.config}/dotfiles/manifest}"
@@ -62,6 +90,38 @@ stash() {   # move a $HOME path into the backup dir, keeping its relative path
     act mkdir -p "$backup/$(dirname "$rel")"
     act mv "$1" "$backup/$rel"
 }
+describe() {   # how a $HOME target exists: "link -> where" or "file"
+    if [[ -L $1 ]]; then echo "link -> $(readlink "$1")"; else echo file; fi
+}
+show_diff() {  # show_diff <a> <b> <label-a> <label-b>; -v only
+    (( verbose )) || return 0
+    local color=never; [[ -t 1 ]] && color=always
+    if [[ -d $1 || -d $2 ]]; then
+        diff -ru --color=$color "$1" "$2"
+    else
+        diff -u --color=$color --label "$3" --label "$4" "$1" "$2"
+    fi | sed 's/^/    /'
+}
+# leave_alone <rel>: have stow skip this target of the current repo ($i).
+# For elsewhere targets; and under --dry-run, for targets a real run would
+# clear first, which the simulated stow would otherwise call conflicts.
+leave_alone() {
+    ignores[i]+="^$(printf '%s' "$1" | sed 's/[][\\.^$*+?(){}|/]/\\&/g')"$'\n'
+}
+# stowed_from <dst> <rel> <repo>: if dst is a link stow laid down from a
+# package of some other git repo -- relative, resolving to <top>/<pkg>/<rel>
+# with <top> a git checkout -- print "<top> <pkg>".
+stowed_from() {
+    local dst=$1 rel=$2 repo=$3 l t pkgdir top
+    l=$(readlink "$dst") || return 1
+    [[ $l == /* ]] && return 1
+    t=$(realpath -ms "$(readlink -f "$(dirname "$dst")")/$l")
+    [[ $t == */"$rel" && -e $t ]] || return 1
+    pkgdir=${t%/"$rel"}; top=${pkgdir%/*}
+    [[ -d $pkgdir && -e $top/.git ]] || return 1
+    [[ $(readlink -f "$top") != "$(readlink -f "$repo")" ]] || return 1
+    printf '%s %s' "$top" "${pkgdir##*/}"
+}
 
 # 1. stale links: dangling symlinks shallow in $HOME that point into a repo
 for repo in "${R[@]}"; do
@@ -80,8 +140,21 @@ done
 # 2. classify every package file's target
 blocked=0
 declare -A unfolded=()
+declare -a ignores=()   # per repo: newline-separated stow --ignore regexes
+declare -a adopt_src=() adopt_dst=()
 for i in "${!R[@]}"; do
     repo=${R[i]}
+    ignores[i]=""
+    # git state of package files: path relative to repo -> porcelain XY
+    unset gitstate; declare -A gitstate=()
+    if git -C "$repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        while IFS= read -r -d '' entry; do
+            xy=${entry:0:2}; path=${entry:3}
+            gitstate[$path]=$xy
+            [[ $xy == R* || $xy == C* ]] && IFS= read -r -d '' _   # rename source
+        done < <(# shellcheck disable=SC2086
+                 git -C "$repo" status --porcelain=v1 -z --untracked-files=all -- ${P[i]} 2>/dev/null)
+    fi
     for pkg in ${P[i]}; do
         [[ -d $repo/$pkg ]] || { echo "MISSING-PACKAGE $repo/$pkg"; blocked=1; continue; }
         while IFS= read -r -d '' src; do
@@ -116,14 +189,53 @@ for i in "${!R[@]}"; do
             # right file, "not owned by stow"; those fall through to 'same'
             if [[ -L $dst && $(readlink "$dst") != /* &&
                   $(readlink -f "$dst") == "$(readlink -f "$src")" ]]; then
-                continue    # ok
+                # ok; say so only if the repo copy is not committed
+                case ${gitstate[$pkg/$rel]:-} in
+                    '') ;;
+                    '??')
+                        echo "uncommitted $rel (untracked in ${repo/#"$HOME"/\~}/$pkg)" ;;
+                    *)
+                        echo "uncommitted $rel (modified in ${repo/#"$HOME"/\~}/$pkg)"
+                        (( verbose )) && git -C "$repo" --no-pager diff \
+                            --color="$( [[ -t 1 ]] && echo always || echo never )" \
+                            HEAD -- "$pkg/$rel" | sed 's/^/    /' ;;
+                esac
             elif [[ ! -e $dst && ! -L $dst ]]; then
                 echo "new      $rel"
+            elif owner=$(stowed_from "$dst" "$rel" "$repo"); then
+                # another repo's package owns this target; leave it to that repo
+                otop=${owner% *} opkg=${owner##* }
+                ofile="$otop/$opkg/$rel"
+                if cmp -s "$src" "$ofile" 2>/dev/null ||
+                   { [[ -d $src && -d $ofile ]] && diff -rq "$src" "$ofile" >/dev/null 2>&1; }; then
+                    how=identical
+                else
+                    how=differs
+                fi
+                echo "elsewhere $rel (managed by ${otop/#"$HOME"/\~}/$opkg, $how)"
+                [[ $how == differs ]] && show_diff "$src" "$ofile" "$pkg/$rel" "${otop##*/}/$opkg/$rel"
+                leave_alone "$rel"
             elif cmp -s "$src" "$dst"; then
-                echo "same     $rel ($( [[ -L $dst ]] && echo "link -> $(readlink "$dst")" || echo file))"
+                echo "same     $rel ($(describe "$dst"))"
                 [[ $mode == check ]] || stash "$dst"
+                [[ $mode == dry ]] && leave_alone "$rel"   # still there to simulate against
+            elif (( adopt )) && [[ -f $dst && ! -L $dst && -f $src && ! -L $src ]] &&
+                 git -C "$repo" ls-files --error-unmatch -- "$pkg/$rel" >/dev/null 2>&1 &&
+                 [[ -z ${gitstate[$pkg/$rel]:-} ]]; then
+                echo "ADOPT    $rel (file) into $pkg"
+                show_diff "$src" "$dst" "$pkg/$rel" "${dst/#"$HOME"/\~}"
+                adopt_src+=("$src"); adopt_dst+=("$dst")
+                [[ $mode == dry ]] && leave_alone "$rel"
             else
-                echo "DIFFERS  $rel ($( [[ -L $dst ]] && echo "link -> $(readlink "$dst")" || echo file)) vs $pkg"
+                why=""
+                if (( adopt )); then
+                    if [[ -L $dst || ! -f $dst ]]; then why=" [not adoptable: not a regular file]"
+                    elif [[ -L $src || ! -f $src ]]; then why=" [not adoptable: repo copy is not a regular file]"
+                    else why=" [not adoptable: repo copy is untracked or has uncommitted changes]"
+                    fi
+                fi
+                echo "DIFFERS  $rel ($(describe "$dst")) vs $pkg$why"
+                show_diff "$src" "$dst" "$pkg/$rel" "${dst/#"$HOME"/\~}"
                 blocked=1
             fi
         done < <(find "$repo/$pkg" \( -type f -o -type l \) -print0)
@@ -192,13 +304,32 @@ fi
 # 3. stow
 # ~/.ssh must be private; stow would create it with the default mode.
 [[ -d $HOME/.ssh ]] || act mkdir -m 700 "$HOME/.ssh"
+# --adopt: only now, with nothing blocking, so a $HOME file is never moved
+# out of the way unless stow is about to link the adopted copy back in.
+# Copy rather than move, so the repo file keeps its own mode; then the
+# $HOME file goes to the backup like any replaced file.
+for j in "${!adopt_src[@]}"; do
+    act cp "${adopt_dst[j]}" "${adopt_src[j]}"
+    stash "${adopt_dst[j]}"
+done
 for i in "${!R[@]}"; do
     args=(--no-folding --target "$HOME" --dir "${R[i]}" --stow)  # not --restow: its unstow scan of all of $HOME trips on absolute links (stow 2.3.1)
     [[ $mode == dry ]] && args+=(--simulate)
+    # leave targets another repo owns (elsewhere) to that repo; stow matches
+    # each regex against the whole target path, anchored at both ends
+    while IFS= read -r re; do
+        [[ -n $re ]] && args+=("--ignore=$re")
+    done <<< "${ignores[i]}"
     # shellcheck disable=SC2086
     stow "${args[@]}" ${P[i]} || exit 1
 done
 [[ -d ${backup} ]] && echo "replaced files kept in $backup"
+if (( ${#adopt_src[@]} )) && [[ $mode == dry ]]; then
+    echo "would adopt ${#adopt_src[@]} file(s) into the repo"
+elif (( ${#adopt_src[@]} )); then
+    echo "adopted ${#adopt_src[@]} file(s) into the repo: review with 'git diff', commit what is wanted,"
+    echo "  'git checkout -- <file>' to go back to the repo's version"
+fi
 
 # 4. git hooks: rerun this script after pulls that add, move or delete files
 for repo in "${R[@]}"; do
