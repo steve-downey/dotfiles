@@ -122,7 +122,7 @@ something else in one repo:
 |---|---|
 | `github` | GitHub — `github.com` |
 | `bbgithub` | the Bloomberg GitHub Enterprise instance — **work machines only** |
-| `mimir` | the homelab gitea instance — `mimir.lan` |
+| `mimir` | the homelab forgejo instance, an older version than `ceridwen`'s — `mimir.lan` |
 | `ceridwen` | the portable NAS, running forgejo — `ceridwen.lan:22222` |
 
 **No `bbgithub` URL appears in this file, and none should.** This repo is shared
@@ -145,7 +145,7 @@ it should.
 
 **Mirrors converge; they do not specialize.** The rule is eventual consistency
 with no deliberate divergence. Transient divergence is fine: a fix specific to
-Forgejo or gitea tried out on a branch pushed only to that forge, or a remote
+Forgejo tried out on a branch pushed only to that forge, or a remote
 that cannot be reached right now. Divergence that lasts is not: the result
 merges to `main` and goes to every remote, and the branch that existed on one
 host only is deleted. Host-specific content, such as `.forgejo/workflows/`,
