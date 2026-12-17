@@ -1,5 +1,5 @@
 [Unit]
-Description=Copy ~/src and the harvest inventory to nas1 and ceridwen
+Description=Copy home, ~/src and the harvest inventory to nas1 and ceridwen
 Documentation=file:%h/.local/bin/nas-backup
 Wants=network-online.target
 After=network-online.target

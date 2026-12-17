@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Copy the trees that only exist on this machine to whichever NASes answer.
+# Copy home, and the trees in it that only exist on this machine, to
+# whichever NASes answer.
 #
 #   nas-backup [--check] [--dry-run] [TARGET...]
 #
@@ -18,6 +19,15 @@
 # Each target gets <dest>/<host>/<name>/ per source, mirrored with --delete;
 # files deleted or replaced since the previous run move to
 # <dest>/<host>/deleted/<date>/<name>/ and are kept for $keep_days days.
+# Home is copied as <name> "home", less the sources inside it (~/src and the
+# inventory, which have their own copies), less what is regenerable or a
+# cache: ~/install, ~/bld, ~/.cache, the Trash, and the caches browsers and
+# Electron apps keep under ~/.config/<app>/. See home_excludes.
+#
+# Nothing is deleted on a target until this home has made one good copy to
+# it ($stamps/<target>.ok). A fresh install that runs this before its home is
+# restored only adds to the copies; it does not mirror an empty home over
+# them.
 #
 # Build trees are skipped: any directory named build or .build, and any
 # CMake build directory (one holding a CMakeCache.txt but no .git), which
@@ -45,8 +55,25 @@ done
 
 host=$(hostname -s)
 state=${XDG_STATE_HOME:-$HOME/.local/state}
-sources=("$HOME/src" "$state/dotfiles/inventory")
+sources=("$HOME/src" "$state/dotfiles/inventory" "$HOME")
 excludes=(build/ .build/)
+# for the home source only, anchored at home
+home_excludes=(
+    /src/ /.local/state/dotfiles/inventory/     # copied as sources of their own
+    /install/ /bld/ /.cache/ /.local/share/Trash/ /.npm/_cacache/
+    /.SynologyDrive/                            # the Drive client's own state
+    "*.swp" "*.tmp" "*.temp"
+)
+# caches that browsers and Electron apps keep under ~/.config/<app>/, and
+# per profile, ~/.config/<app>/<profile>/
+for c in Cache "Code Cache" GPUCache GPUPersistentCache DawnCache \
+         DawnGraphiteCache DawnWebGPUCache GraphiteDawnCache GrShaderCache \
+         ShaderCache Crashpad "Crash Reports" "Service Worker" IndexedDB \
+         component_crx_cache extensions_crx_cache "Safe Browsing" \
+         OptGuidePredictionModels OptimizationHints segmentation_platform \
+         BrowserMetrics CertificateRevocation "Shared Dictionary" sentry logs; do
+    home_excludes+=("/.config/*/$c/" "/.config/*/*/$c/")
+done
 primary=nas1
 order=(nas1 ceridwen)
 declare -A dest=(
@@ -81,10 +108,13 @@ fi
 exec 9> "${XDG_RUNTIME_DIR:-/tmp}/nas-backup.lock"
 flock -n 9 || { log "another nas-backup is running; leaving"; exit 0; }
 
-# CMake build directories under $1, as anchored rsync excludes, in a file
+# CMake build directories under $1, as anchored rsync excludes, in a file.
+# Further arguments are anchored directories (/x/y/) not to search.
 cmake_builds() {
-    local out=$tmp/${1//\//_}.exclude
-    [[ -f $out ]] || (cd "$1" && find . \( -name .git -o -name node_modules -o -name build -o -name .build \) -prune \
+    local root=$1 out=$tmp/${1//\//_}.exclude d skip=()
+    shift
+    for d in "$@"; do skip+=(-o -path ".${d%/}"); done
+    [[ -f $out ]] || (cd "$root" && find . \( -name .git -o -name node_modules -o -name build -o -name .build "${skip[@]}" \) -prune \
                          -o -name CMakeCache.txt -printf '%h\n' \
                      | while IFS= read -r d; do [[ -e $d/.git ]] || printf '/%s/\n' "${d#./}"; done) > "$out"
     printf '%s' "$out"
@@ -105,14 +135,31 @@ for t in "${targets[@]}"; do
     # remote rsync may predate --mkpath (nas1 has 3.1.2)
     ssh "${ssh_opts[@]}" "$t" "mkdir -p '$base'" || { result[$t]=fail; continue; }
     result[$t]=ok
+    deleting=1
+    if [[ ! -e $stamps/$t.ok ]]; then
+        deleting=0
+        log "$t: no good copy from this home yet, so nothing there is deleted this time"
+    fi
     for src in "${sources[@]}"; do
         [[ -d $src ]] || { log "$t: $src missing, skipped"; continue; }
         name=${src##*/}
-        args=(-aH --delete --delete-excluded --numeric-ids --partial
-              "--exclude-from=$(cmake_builds "$src")"
+        prune=()
+        if [[ $src == "$HOME" ]]; then
+            name=home
+            # anchored plain directories need not be searched for builds
+            for x in "${home_excludes[@]}"; do
+                [[ $x == /*/ && $x != *[*?[]* ]] && prune+=("$x")
+            done
+        fi
+        args=(-aH --numeric-ids --partial
+              "--exclude-from=$(cmake_builds "$src" ${prune[@]+"${prune[@]}"})"
               --backup "--backup-dir=../deleted/$today/$name"
               -e "ssh ${ssh_opts[*]}")
+        ((deleting)) && args+=(--delete --delete-excluded)
         for x in "${excludes[@]}"; do args+=("--exclude=$x"); done
+        if [[ $src == "$HOME" ]]; then
+            for x in "${home_excludes[@]}"; do args+=("--exclude=$x"); done
+        fi
         [[ $mode == dry ]] && args+=(-n --itemize-changes)
         log "$t: $src -> $base/$name"
         rsync "${args[@]}" "$src/" "$t:$base/$name/"
