@@ -19,19 +19,28 @@
 #              no uncommitted changes, so 'git diff' shows exactly what was
 #              adopted and 'git checkout' undoes it. The $HOME file is also
 #              kept in the replaced/ backup.
-#   -v, --verbose  show the diff behind each DIFFERS, elsewhere and
-#              uncommitted line
+#   -v, --verbose  show the diff behind each DIFFERS, override, relink,
+#              elsewhere and uncommitted line
 #
 # Also reported, never blocking or touched:
-#   elsewhere    the target is a link stow laid down from a package in a
-#                different git repo (e.g. a private overlay); that repo owns it,
-#                and stow is told to leave it alone
+#   override     a later repo in the manifest ships the same file, and wins;
+#                -v shows how the overlay's copy has drifted from this one
+#   elsewhere    the target is a link stow laid down from a package in a git
+#                repo not in the manifest; that repo owns it, and stow is told
+#                to leave it alone
 #   uncommitted  the target is linked here, but the repo file has changes not
 #                committed, or is untracked
+# Reported and repaired by --fix:
+#   relink       the target links into a manifest repo that a later one
+#                overrides; the link is replaced by one to the winner
+# Blocking:
+#   CONFLICT     two packages of the same repo ship the same file
 #
 # manifest (default ~/.config/dotfiles/manifest), one line per repo:
 #   repo <path> <package>...
-# Without one, stows the defaults for a personal machine from this repo.
+# Without a manifest, stows the defaults for a personal machine from this repo.
+# Repos are listed general to specific: when two ship the same file, the
+# later one's copy is stowed and the earlier one's is left out, file by file.
 # All stowing uses --no-folding: directories in $HOME stay real, so files that
 # tools create there never land in a repo by accident.
 #
@@ -137,8 +146,39 @@ for repo in "${R[@]}"; do
              [[ -L $HOME/.ssh/config ]] && printf '%s\0' "$HOME/.ssh/config")
 done
 
-# 2. classify every package file's target
+# files stow skips, so neither do we look at them
+skipped() { [[ $1 == README.md || ${1##*/} == .gitignore || $1 == *~ ]]; }
+# in_manifest <dir>: succeed if <dir> is one of the manifest's repos
+in_manifest() {
+    local t r; t=$(readlink -f "$1")
+    for r in "${R[@]}"; do [[ $(readlink -f "$r") == "$t" ]] && return 0; done
+    return 1
+}
+
+# 2a. which manifest repo owns each target: the last one that ships it.
+# Repos are listed general to specific, so a private overlay listed after
+# the base overrides it file by file. Two packages of one repo shipping the
+# same target is a mistake in that repo, and blocks.
 blocked=0
+declare -A owner=()     # rel -> "<repo index> <pkg>"
+for i in "${!R[@]}"; do
+    unset in_repo; declare -A in_repo=()   # rel -> pkg, within this repo
+    for pkg in ${P[i]}; do
+        [[ -d ${R[i]}/$pkg ]] || continue
+        while IFS= read -r -d '' src; do
+            rel=${src#"${R[i]}/$pkg"/}
+            skipped "$rel" && continue
+            if [[ -n ${in_repo[$rel]:-} ]]; then
+                echo "CONFLICT $rel (in both ${in_repo[$rel]} and $pkg of ${R[i]/#"$HOME"/\~})"
+                blocked=1
+            fi
+            in_repo[$rel]=$pkg
+            owner[$rel]="$i $pkg"
+        done < <(find "${R[i]}/$pkg" \( -type f -o -type l \) -print0)
+    done
+done
+
+# 2b. classify every package file's target
 declare -A unfolded=()
 declare -a ignores=()   # per repo: newline-separated stow --ignore regexes
 declare -a adopt_src=() adopt_dst=()
@@ -159,8 +199,19 @@ for i in "${!R[@]}"; do
         [[ -d $repo/$pkg ]] || { echo "MISSING-PACKAGE $repo/$pkg"; blocked=1; continue; }
         while IFS= read -r -d '' src; do
             rel=${src#"$repo/$pkg"/}
-            [[ $rel == README.md || ${rel##*/} == .gitignore || $rel == *~ ]] && continue   # stow ignores these too
+            skipped "$rel" && continue
             dst="$HOME/$rel"
+
+            # a later manifest repo overrides this file: leave it to that one
+            win=${owner[$rel]} wi=${win%% *} wpkg=${win#* }
+            if (( wi != i )); then
+                wfile="${R[wi]}/$wpkg/$rel"
+                if cmp -s "$src" "$wfile"; then how=identical; else how=differs; fi
+                echo "override $rel (${repo/#"$HOME"/\~}/$pkg by ${R[wi]/#"$HOME"/\~}/$wpkg, $how)"
+                [[ $how == differs ]] && show_diff "$src" "$wfile" "${repo##*/}/$pkg/$rel" "${R[wi]##*/}/$wpkg/$rel"
+                leave_alone "$rel"
+                continue
+            fi
 
             # a folded parent: some ancestor of dst is a symlink to a directory
             d=$(dirname "$dst")
@@ -202,9 +253,8 @@ for i in "${!R[@]}"; do
                 esac
             elif [[ ! -e $dst && ! -L $dst ]]; then
                 echo "new      $rel"
-            elif owner=$(stowed_from "$dst" "$rel" "$repo"); then
-                # another repo's package owns this target; leave it to that repo
-                otop=${owner% *} opkg=${owner##* }
+            elif other=$(stowed_from "$dst" "$rel" "$repo"); then
+                otop=${other% *} opkg=${other##* }
                 ofile="$otop/$opkg/$rel"
                 if cmp -s "$src" "$ofile" 2>/dev/null ||
                    { [[ -d $src && -d $ofile ]] && diff -rq "$src" "$ofile" >/dev/null 2>&1; }; then
@@ -212,9 +262,19 @@ for i in "${!R[@]}"; do
                 else
                     how=differs
                 fi
-                echo "elsewhere $rel (managed by ${otop/#"$HOME"/\~}/$opkg, $how)"
-                [[ $how == differs ]] && show_diff "$src" "$ofile" "$pkg/$rel" "${otop##*/}/$opkg/$rel"
-                leave_alone "$rel"
+                if in_manifest "$otop"; then
+                    # linked from a manifest repo this one overrides: it is only
+                    # a link into a repo, so swap it for ours
+                    # (the override line from that repo already showed the diff)
+                    echo "relink   $rel (was ${otop/#"$HOME"/\~}/$opkg, $how)"
+                    [[ $mode == check ]] || act rm "$dst"
+                    [[ $mode == dry ]] && leave_alone "$rel"
+                else
+                    # a repo outside the manifest owns this target; leave it be
+                    echo "elsewhere $rel (managed by ${otop/#"$HOME"/\~}/$opkg, $how)"
+                    [[ $how == differs ]] && show_diff "$src" "$ofile" "$pkg/$rel" "${otop##*/}/$opkg/$rel"
+                    leave_alone "$rel"
+                fi
             elif cmp -s "$src" "$dst"; then
                 echo "same     $rel ($(describe "$dst"))"
                 [[ $mode == check ]] || stash "$dst"
@@ -289,15 +349,29 @@ check_dependencies() {
     want "host name file (~/.config/zsh/host): per-machine zsh config is skipped without it" \
         test -s "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/host"
     ((missing)) || echo "deps: all present"
+
+    # tmux plugins tpm installed that no @plugin line names any more. tpm
+    # reads @plugin lines from tmux.conf and the files it sources; so do we.
+    local tconf=${XDG_CONFIG_HOME:-$HOME/.config}/tmux named d
+    if [[ -d $HOME/.tmux/plugins && -e $tconf/tmux.conf ]]; then
+        named=$(cat "$tconf/tmux.conf" "$tconf"/conf.d/*.conf 2>/dev/null |
+                awk '/^[ \t]*set(-option)? +-g +@plugin/ { gsub(/["\047]/, ""); print $4 }' |
+                sed 's|#.*||; s|\.git$||; s|.*/||')
+        for d in "$HOME"/.tmux/plugins/*/; do
+            d=${d%/}; d=${d##*/}
+            grep -qxF -- "$d" <<< "$named" ||
+                echo "unused   ~/.tmux/plugins/$d: no @plugin line names it (tpm: prefix + alt-u removes it)"
+        done
+    fi
 }
 check_dependencies
 
 if [[ $mode == check ]]; then
-    if (( blocked )); then echo "check: DIFFERS/MISSING-PACKAGE present; reconcile before --fix"; else echo "check: ok"; fi
+    if (( blocked )); then echo "check: DIFFERS/MISSING-PACKAGE/CONFLICT present; reconcile before --fix"; else echo "check: ok"; fi
     exit $blocked
 fi
 if (( blocked )); then
-    echo "not stowing: reconcile DIFFERS/MISSING-PACKAGE first" >&2
+    echo "not stowing: reconcile DIFFERS/MISSING-PACKAGE/CONFLICT first" >&2
     exit 1
 fi
 

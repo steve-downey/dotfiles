@@ -45,9 +45,11 @@ from a host package in a private repo:
 
 `./install.sh` checks `$HOME` against it (`--check`, the default), repairs what
 is safe (`--fix`), and stows with `--no-folding`. Without a manifest it stows the
-personal-machine defaults. A target that another repo's package has stowed (a
-private overlay's `.gitconfig`, say) is reported as `elsewhere` and left to
-that repo. `-v` shows the diff behind every `DIFFERS`, `elsewhere` and
+personal-machine defaults. Repos are listed general to specific: when two of
+them ship the same file, the later one's copy is stowed and the earlier one's
+reported as `override` (`-v` shows how they differ, which is how a fix to the
+overridden file gets noticed). A target that a repo outside the manifest has
+stowed is reported as `elsewhere` and left to that repo. `-v` shows the diff behind every `DIFFERS`, `elsewhere` and
 `uncommitted` line; `--adopt` takes a `DIFFERS` file into the repo, as
 `stow --adopt` would, when `git diff` can show and undo it. `--help` lists the
 rest.
