@@ -1,0 +1,12 @@
+[Unit]
+Description=Say on the desktop that nas-backup failed
+Documentation=file:%h/.local/bin/nas-backup
+
+[Service]
+Type=oneshot
+# nas-backup writes the reasons to FAILED; an early exit may leave none
+ExecStart=/bin/sh -c 'f=$${XDG_STATE_HOME:-$$HOME/.local/state}/nas-backup/FAILED; \
+    if [ -r "$$f" ]; then body=$$(head -n 12 "$$f"); \
+    else body="See: journalctl --user -u nas-backup"; fi; \
+    notify-send -u critical -a nas-backup -i dialog-error \
+        "nas-backup failed" "$$body"'
