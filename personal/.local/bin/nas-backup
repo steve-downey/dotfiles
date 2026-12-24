@@ -14,7 +14,15 @@
 # skipped. Exit status: 0 if nas1 got a good copy, 2 if nas1 was unreachable
 # but another target succeeded, 1 on any rsync failure or if nothing was
 # reachable. A nonzero exit marks the systemd unit failed, so
-# `systemctl --user --failed` shows it.
+# `systemctl --user --failed` shows it, and the unit's OnFailure= raises a
+# desktop notification (nas-backup-failed.service).
+#
+# A failed run leaves $stamps/FAILED: the date, each target's result, and
+# rsync's error lines, which name any file it could not read. A run that
+# fails on one unreadable file has still copied everything else, but it
+# neither refreshes the <target>.ok stamp nor expires deleted/ dirs, so it is
+# a failure until the file is dealt with. A clean run removes FAILED.
+# --check shows it, and flags any stamp older than $stale_days days.
 #
 # Each target gets <dest>/<host>/<name>/ per source, mirrored with --delete;
 # files deleted or replaced since the previous run move to
@@ -81,6 +89,7 @@ declare -A dest=(
     [ceridwen]=backup              # relative: under the login's home
 )
 keep_days=30
+stale_days=2
 
 conf=${XDG_CONFIG_HOME:-$HOME/.config}/nas-backup/config
 # shellcheck source=/dev/null
@@ -96,11 +105,19 @@ reachable() { ssh "${ssh_opts[@]}" "$1" true 2>/dev/null; }
 log() { printf '%s %s\n' "$(date +%T)" "$*"; }
 
 if [[ $mode == check ]]; then
+    stale=$(date -d "-$stale_days days" '+%F %T')
     for t in "${targets[@]}"; do
         last=$(cat "$stamps/$t.ok" 2>/dev/null || echo never)
         if reachable "$t"; then r=up; else r=DOWN; fi
-        printf '%-10s %-5s last good copy: %s\n' "$t" "$r" "$last"
+        note=
+        [[ $last == never || $last < $stale ]] && note="  STALE (over $stale_days days)"
+        printf '%-10s %-5s last good copy: %s%s\n' "$t" "$r" "$last" "$note"
     done
+    if [[ -e $stamps/FAILED ]]; then
+        echo
+        echo "Last run FAILED ($stamps/FAILED):"
+        sed 's/^/  /' "$stamps/FAILED"
+    fi
     exit 0
 fi
 
@@ -162,8 +179,11 @@ for t in "${targets[@]}"; do
         fi
         [[ $mode == dry ]] && args+=(-n --itemize-changes)
         log "$t: $src -> $base/$name"
-        rsync "${args[@]}" "$src/" "$t:$base/$name/"
+        # errors still go to the journal, and are kept for FAILED
+        rsync "${args[@]}" "$src/" "$t:$base/$name/" 2> "$tmp/rsync.err"
         rc=$?
+        cat "$tmp/rsync.err" >&2
+        cat "$tmp/rsync.err" >> "$tmp/errors"
         # 24: files vanished during the copy, normal for a live tree
         if ((rc != 0 && rc != 24)); then
             log "$t: rsync exited $rc for $src"
@@ -191,10 +211,28 @@ any_ok=0; any_fail=0
 for t in "${targets[@]}"; do
     case ${result[$t]} in ok) any_ok=1 ;; fail) any_fail=1 ;; esac
 done
-((any_fail)) && exit 1
-((any_ok)) || { log "no target reachable"; exit 1; }
-if [[ " ${targets[*]} " == *" $primary "* && ${result[$primary]:-} != ok ]]; then
-    log "$primary (the offsite-backed copy) was not reached"
-    exit 2
+status=0 why=
+if ((any_fail)); then
+    status=1 why="rsync failed"
+elif ((!any_ok)); then
+    status=1 why="no target reachable"
+elif [[ " ${targets[*]} " == *" $primary "* && ${result[$primary]:-} != ok ]]; then
+    status=2 why="$primary (the offsite-backed copy) was not reached"
 fi
-exit 0
+[[ -n $why ]] && log "$why"
+
+# a dry run reports; only a real run changes the marker
+if [[ $mode == run ]]; then
+    if ((status)); then
+        {
+            printf '%s: %s\n' "$(date '+%F %T')" "$why"
+            for t in "${targets[@]}"; do printf '%s: %s\n' "$t" "${result[$t]}"; done
+            # the lines that say what went wrong, without rsync's summary
+            grep -v '^rsync error: some files' "$tmp/errors" 2>/dev/null \
+                | sort -u | head -n 20
+        } > "$stamps/FAILED"
+    else
+        rm -f "$stamps/FAILED"
+    fi
+fi
+exit "$status"
