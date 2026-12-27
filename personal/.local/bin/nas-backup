@@ -44,6 +44,17 @@
 # them for the same reason. Copies of them already on a target are deleted
 # (--delete-excluded), into deleted/<date>/ like anything else.
 #
+# Build trees are not copied, but their recipes are: before copying, each
+# CMakeCache.txt, config.status, config.log and meson build-options file
+# under $recipe_roots (~/bld and ~/src) is gathered into
+# ~/.local/state/nas-backup/recipes/, laid out as under home, and that goes
+# with home. CMake keeps absolute paths, so a recipe is put back where it
+# came from, into a fresh build tree at the same path:
+#   rsync -a ~/.local/state/nas-backup/recipes/ ~/
+#   cmake -S <src> -B <the same build dir>     # reuses the cached options
+#   <build dir>/config.status --recheck        # autotools: rerun configure
+# config.log's head has the exact configure command line.
+#
 # Settings can be overridden in ~/.config/nas-backup/config (bash), e.g.
 #   sources+=("$HOME/notes")
 #   dest[ceridwen]=elsewhere
@@ -90,6 +101,8 @@ declare -A dest=(
 )
 keep_days=30
 stale_days=2
+# where build trees live; their recipes are collected (see collect_recipes)
+recipe_roots=("$HOME/bld" "$HOME/src")
 
 conf=${XDG_CONFIG_HOME:-$HOME/.config}/nas-backup/config
 # shellcheck source=/dev/null
@@ -98,6 +111,7 @@ conf=${XDG_CONFIG_HOME:-$HOME/.config}/nas-backup/config
 targets=("$@")
 ((${#targets[@]})) || targets=("${order[@]}")
 stamps=$state/nas-backup
+recipes=$stamps/recipes
 mkdir -p "$stamps"
 
 ssh_opts=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=30 -o LogLevel=ERROR)
@@ -139,6 +153,30 @@ cmake_builds() {
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# Build recipes: the text a build tree is configured from, collected from
+# the trees that are not copied, into $recipes, laid out as under home. It
+# is inside home, so it is copied with home and comes back with it.
+collect_recipes() {
+    local new=$recipes.new r
+    rm -rf "$new"
+    mkdir -p "$new"
+    for r in "${recipe_roots[@]}"; do
+        [[ -d $r && $r == "$HOME"/* ]] || continue
+        (cd "$HOME" && find "${r#"$HOME"/}" -xdev \
+             \( -name .git -o -name node_modules -o -name CMakeFiles -o -name .deps \) -prune \
+             -o -type f \( -name CMakeCache.txt -o -name config.status -o -name config.log \
+                           -o -path '*/meson-info/intro-buildoptions.json' \) -print)
+    done > "$tmp/recipes"
+    rsync -a --files-from="$tmp/recipes" "$HOME/" "$new/" || return 1
+    rm -rf "$recipes.old"
+    [[ -e $recipes ]] && mv "$recipes" "$recipes.old"
+    mv "$new" "$recipes" && rm -rf "$recipes.old"
+    log "recipes: $(wc -l < "$tmp/recipes") files from ${recipe_roots[*]#"$HOME"/}"
+}
+if [[ $mode == run ]]; then
+    collect_recipes || log "recipes: could not collect; the last set stays"
+fi
+
 today=$(date +%F)
 declare -A result=()
 for t in "${targets[@]}"; do
@@ -160,15 +198,22 @@ for t in "${targets[@]}"; do
     for src in "${sources[@]}"; do
         [[ -d $src ]] || { log "$t: $src missing, skipped"; continue; }
         name=${src##*/}
-        prune=()
+        prune=() keep=()
         if [[ $src == "$HOME" ]]; then
             name=home
             # anchored plain directories need not be searched for builds
             for x in "${home_excludes[@]}"; do
                 [[ $x == /*/ && $x != *[*?[]* ]] && prune+=("$x")
             done
+            # the recipes look like build trees (CMakeCache.txt, no .git,
+            # dirs named build); rsync takes the first rule that matches,
+            # so this include goes ahead of every exclude
+            if [[ $recipes == "$HOME"/* ]]; then
+                prune+=("${recipes#"$HOME"}/")
+                keep=("--include=${recipes#"$HOME"}/***")
+            fi
         fi
-        args=(-aH --numeric-ids --partial
+        args=(-aH --numeric-ids --partial ${keep[@]+"${keep[@]}"}
               "--exclude-from=$(cmake_builds "$src" ${prune[@]+"${prune[@]}"})"
               --backup "--backup-dir=../deleted/$today/$name"
               -e "ssh ${ssh_opts[*]}")
