@@ -206,3 +206,12 @@ session.
   from another shell poll `kill -0 "$pid"`, with a `timeout` on the loop.
 - The `[l]ake build` bracket trick stops the self-match and not the match on
   other sessions. Prefer the PID.
+
+## Temporary storage
+
+Do not put large builds, checkouts, or similar in `/tmp`, which may be RAM-backed.
+Use `~/tmp/claude-<uid>` instead, for example `~/tmp/claude-1000`.
+
+No temporary storage is durable, including `TMPDIR`, a session scratchpad and `~/tmp`.
+It can vanish while a session is live, and should be assumed gone when an interrupted session is restored.
+Keep anything that matters in a repository or another durable place, and be ready to regenerate the rest.
