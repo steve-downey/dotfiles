@@ -252,8 +252,6 @@ if [[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/host" ]]; then
         source "${XDG_CONFIG_HOME:-$HOME/.config}/zsh/hosts/${DOTFILES_HOST}.zsh"
 fi
 
-export BROWSER="$HOME/.local/bin/xdg-open"
-
 # emacs vterm
 if [[ "$INSIDE_EMACS" = 'vterm' ]] \
        && [[ -f "${EMACS_VTERM_PATH}/etc/emacs-vterm-zsh.sh" ]]; then

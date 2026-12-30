@@ -10,3 +10,9 @@
 # when the current shell isn't inside this distrobox (or isn't in any
 # distrobox at all).
 export DOTFILES_DISTROBOX="ubuntu"
+
+# Open links through the xdg-open in ~/.local/bin. Other machines leave
+# BROWSER unset and use the system xdg-open.
+if [[ -x "$HOME/.local/bin/xdg-open" ]]; then
+    export BROWSER="$HOME/.local/bin/xdg-open"
+fi
